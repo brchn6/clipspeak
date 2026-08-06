@@ -1,0 +1,8 @@
+# Build artifacts (includes the generated debug keystore - never commit)
+out/
+*.apk
+
+# Editor/OS noise
+.idea/
+*.iml
+.DS_Store
