@@ -17,6 +17,12 @@ since 2018: brave/brave-browser#4493), so there is no way to get an in-browser
 read-aloud button. ClipSpeak provides the same one-button experience at the
 system level, using the TTS engine already installed on the phone.
 
+## Download
+
+Grab the ready-made APK from the [Releases](https://github.com/brchn6/clipspeak/releases)
+page, copy it to your phone, and open it (enable "Install unknown apps" for
+your file manager when prompted). No adb needed.
+
 ## Usage
 
 1. Install the APK (see Build) and open ClipSpeak
