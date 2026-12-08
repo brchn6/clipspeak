@@ -63,18 +63,32 @@ public class MainActivity extends Activity {
         root.addView(status);
 
         if (on) {
+            boolean hidden = ReadService.instance.isHidden();
+            Button toggle = new Button(this);
+            toggle.setText(hidden ? "Show the paperclip" : "Hide the paperclip");
+            toggle.setOnClickListener(v -> {
+                ReadService s = ReadService.instance;
+                if (s == null) return;
+                if (s.isHidden()) s.showBubbleAgain();
+                else s.hideBubble();
+                setContentView(buildUi());
+            });
+            root.addView(toggle);
+            TextView tip = new TextView(this);
+            tip.setText("Quick ways: drag the paperclip onto the ✕ at the bottom to hide it. "
+                    + "Add the ClipSpeak tile to your swipe-down Quick Settings panel "
+                    + "(pencil icon) to show or hide it with one tap.");
+            tip.setTextSize(13);
+            tip.setPadding(0, dp(4), 0, dp(8));
+            root.addView(tip);
             Button off = new Button(this);
-            off.setText("Turn off (keeps the app and your settings)");
+            off.setText("Turn off completely");
             off.setOnClickListener(v -> {
                 if (ReadService.instance != null) ReadService.instance.turnOff();
                 // The service stops a moment later; then show the OFF state.
                 root.postDelayed(() -> setContentView(buildUi()), 400);
             });
             root.addView(off);
-            TextView tip = new TextView(this);
-            tip.setText("Or drag the paperclip onto the ✕ that appears at the bottom of the screen.");
-            tip.setTextSize(13);
-            root.addView(tip);
         } else {
             Button enable = new Button(this);
             enable.setText("Turn on the reader");

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ClipSpeak's paperclip, as a one-colour icon for the Quick Settings tile. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M10.56,12 L10.56,17.28 A1.68,1.68 0 0,0 13.92,17.28 L13.92,6.24 A3.12,3.12 0 0,0 7.68,6.24 L7.68,18.24 A4.32,4.32 0 0,0 16.32,18.24 L16.32,7.68"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000"/>
+</vector>

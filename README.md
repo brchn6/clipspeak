@@ -14,7 +14,8 @@ Tap the floating paperclip bubble (it turns orange), then tap any paragraph on s
 | Tap the bubble while green | Stop reading |
 | Long-press the bubble | Read what you copied to the clipboard |
 | Drag the bubble | Move it |
-| Drag the bubble onto the ✕ at the bottom | Turn ClipSpeak off (stays installed, settings kept) |
+| Drag the bubble onto the ✕ at the bottom | Hide the paperclip (reader stays on, reads nothing) |
+| ClipSpeak tile in Quick Settings | One tap shows or hides the paperclip; opens the app if the reader is off |
 
 **Bubble look:** the default is ClipSpeak's paperclip mascot (blinks while waiting, leans and points when ready, bounces and talks while reading). "My picture..." in the app uses any image from your gallery instead, cropped to a circle with a state-coloured ring. The picker needs no permission; a 256 px copy is kept in the app's private storage (`files/bubble.png`).
 
@@ -35,7 +36,9 @@ ClipSpeak's reader is an accessibility service: it is the only way Android lets 
 - **On the phone (Samsung):** Settings -> Accessibility -> Installed apps -> ClipSpeak -> On -> Allow.
 - **Installed from a downloaded APK** (not adb), Android 13+: the switch may be greyed out as "Restricted setting". Go to Settings -> Apps -> ClipSpeak -> ⋮ -> Allow restricted settings, then turn it on.
 
-Turn it off (the app stays installed and keeps your settings): drag the paperclip onto the ✕ that appears at the bottom while dragging, tap "Turn off" in the ClipSpeak app, use the same Settings switch, or `adb shell settings delete secure enabled_accessibility_services`. The first two call `AccessibilityService.disableSelf()`. Turn it back on with "Turn on the reader" in the app.
+**Hide vs turn off.** Hiding (the ✕ drop target, the tile, or "Hide the paperclip" in the app) only removes the paperclip: the reader stays enabled but idle, and the screen is still only read after a tap on the bubble. One tap on the tile brings it back. Add the tile once: swipe down twice -> pencil (edit) -> drag "ClipSpeak" into the panel, or `adb shell cmd statusbar add-tile com.clipspeak/.ClipTile`.
+
+"Turn off completely" in the app (or the Settings switch, or `adb shell settings delete secure enabled_accessibility_services`) switches the reader off via `disableSelf()`. Turning it back on always takes the Settings switch: Android lets an app switch its own accessibility service off, never on. The app stays installed and keeps your settings either way.
 
 ## Privacy and security
 
@@ -85,6 +88,8 @@ Expected: `armed`, `search: visited=N best=android.widget.TextView`, `tap X,Y ->
 
 - `java/com/clipspeak/ReadService.java` - accessibility service: bubble, tap catcher, TTS, paragraph finder
 - `java/com/clipspeak/MascotView.java` - the bubble: paperclip mascot drawn in code, or the user's picture; animates per state
+- `java/com/clipspeak/ClipTile.java` - Quick Settings tile: show/hide the paperclip
+- `res/drawable/ic_tile.xml` - the tile's paperclip icon
 - `java/com/clipspeak/MainActivity.java` - settings screen: reader status, speed slider, test button, bubble look
 - `java/com/clipspeak/ReaderActivity.java` - briefly takes focus to read the clipboard (Android 10+) for long-press
 - `res/xml/read_service.xml` - accessibility service config

@@ -49,6 +49,7 @@ public class ReadService extends AccessibilityService {
     static final String PREF_RATE = "rate";
     static final float DEFAULT_RATE = 1.0f;
 
+    static final String PREF_HIDDEN = "hidden";
     static final String PREF_LOOK = "look";
     static final String LOOK_CLIP = "clip";
     static final String LOOK_PHOTO = "photo";
@@ -108,6 +109,7 @@ public class ReadService extends AccessibilityService {
             Log.d(TAG, "TTS init status=" + status + " ready=" + ttsReady);
         });
         showBubble();
+        ClipTile.refresh(this);
         Log.d(TAG, "service connected");
     }
 
@@ -124,10 +126,13 @@ public class ReadService extends AccessibilityService {
     @Override
     public void onDestroy() {
         disarm();
-        if (bubble != null) {
+        if (bubbleAttached) {
             try { wm.removeView(bubble); } catch (Exception ignored) { }
-            bubble = null;
+            bubbleAttached = false;
         }
+        bubble = null;
+        instance = null;
+        ClipTile.refresh(this);
         if (tts != null) {
             tts.shutdown();
             tts = null;
@@ -183,7 +188,7 @@ public class ReadService extends AccessibilityService {
                     boolean close = dragged && overClose && ev.getActionMasked() == MotionEvent.ACTION_UP;
                     hideCloseTarget();
                     if (close) {
-                        turnOff();
+                        hideBubble();
                     } else if (!dragged && !longPressed && ev.getActionMasked() == MotionEvent.ACTION_UP) {
                         onBubbleTap();
                     }
@@ -191,7 +196,47 @@ public class ReadService extends AccessibilityService {
             }
             return false;
         });
+        if (!isHidden()) attachBubble();
+    }
+
+    // ------------------------------------------------------------- hide / show
+
+    private boolean bubbleAttached;
+
+    static boolean isHidden(Context c) {
+        return c.getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_HIDDEN, false);
+    }
+
+    boolean isHidden() {
+        return isHidden(this);
+    }
+
+    private void attachBubble() {
+        if (bubbleAttached || bubble == null) return;
         wm.addView(bubble, bubbleParams);
+        bubbleAttached = true;
+    }
+
+    /** Put the paperclip away. The reader stays enabled, idle, reading nothing. */
+    void hideBubble() {
+        stopSpeaking();
+        disarm();
+        if (bubbleAttached) {
+            try { wm.removeView(bubble); } catch (Exception ignored) { }
+            bubbleAttached = false;
+        }
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PREF_HIDDEN, true).apply();
+        Toast.makeText(this, "Paperclip hidden. Bring it back from the ClipSpeak tile "
+                + "(swipe down from the top) or the app.", Toast.LENGTH_LONG).show();
+        ClipTile.refresh(this);
+        Log.d(TAG, "bubble hidden");
+    }
+
+    void showBubbleAgain() {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PREF_HIDDEN, false).apply();
+        attachBubble();
+        ClipTile.refresh(this);
+        Log.d(TAG, "bubble shown");
     }
 
     private void onBubbleTap() {
@@ -213,6 +258,8 @@ public class ReadService extends AccessibilityService {
     void turnOff() {
         stopSpeaking();
         disarm();
+        // Next time it is turned on, the paperclip shows straight away.
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PREF_HIDDEN, false).apply();
         Toast.makeText(this, "ClipSpeak is off. Open the ClipSpeak app to turn it back on.",
                 Toast.LENGTH_LONG).show();
         Log.d(TAG, "turned off by user");
