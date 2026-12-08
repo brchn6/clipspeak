@@ -1,49 +1,88 @@
 # ClipSpeak
 
-A tiny Android app that puts a floating read-aloud bubble on your screen.
+A tiny Android app that reads text aloud from any app, at a speed you set.
 
-Select text in any app (e.g. Brave reading mode), tap **Copy**, then tap the
-floating 🔊 bubble - the phone's default TTS engine reads it aloud. Tap the
-bubble again to stop. Drag to move.
-
-No accessibility service, no storage or internet permissions. The only
-permission is "display over other apps" (one-time grant) for the floating
-bubble.
-
-## Why
-
-Brave for Android does not support browser extensions (open feature request
-since 2018: brave/brave-browser#4493), so there is no way to get an in-browser
-read-aloud button. ClipSpeak provides the same one-button experience at the
-system level, using the TTS engine already installed on the phone.
-
-## Download
-
-Grab the ready-made APK from the [Releases](https://github.com/brchn6/clipspeak/releases)
-page, copy it to your phone, and open it (enable "Install unknown apps" for
-your file manager when prompted). No adb needed.
+Tap the floating 🔊 bubble (it turns orange), then tap any paragraph on screen: ClipSpeak reads that whole paragraph aloud and stops. Built for listening to long Claude answers, and works in Brave, Chrome and other apps too.
 
 ## Usage
 
-1. Install the APK (see Build) and open ClipSpeak
-2. Grant the "display over other apps" permission
-3. Tap "Start floating button"
-4. In any app: select text -> Copy -> tap the bubble to hear it read aloud
+| Action | What happens |
+|---|---|
+| Tap the bubble (blue) | Tap-to-read mode: bubble turns orange, screen gets a faint tint |
+| Then tap any paragraph | That paragraph is read aloud (bubble green), then it stops |
+| Tap the bubble while orange | Cancel tap-to-read |
+| Tap the bubble while green | Stop reading |
+| Long-press the bubble | Read what you copied to the clipboard |
+| Drag the bubble | Move it |
+
+Reading speed (0.5x to 3.0x) is set in the ClipSpeak app; "Test this speed" plays a sample. A new speed applies from the next paragraph.
+
+## Turning the reader on
+
+ClipSpeak's reader is an accessibility service: it is the only way Android lets an app see text in other apps.
+
+- **Over adb (no Settings menus):**
+
+  ```bash
+  adb shell settings put secure enabled_accessibility_services com.clipspeak/com.clipspeak.ReadService
+  adb shell settings put secure accessibility_enabled 1
+  ```
+
+  This overwrites the list of enabled accessibility services. If other services are on, read the current value first with `adb shell settings get secure enabled_accessibility_services` and join the entries with `:`.
+- **On the phone (Samsung):** Settings -> Accessibility -> Installed apps -> ClipSpeak -> On -> Allow.
+- **Installed from a downloaded APK** (not adb), Android 13+: the switch may be greyed out as "Restricted setting". Go to Settings -> Apps -> ClipSpeak -> ⋮ -> Allow restricted settings, then turn it on.
+
+Turn it off: `adb shell settings delete secure enabled_accessibility_services`, or the same Settings switch.
+
+## Privacy and security
+
+- **No internet:** ClipSpeak requests zero permissions, so Android gives it no network access. Check with `aapt2 dump permissions out/ClipSpeak.apk` (prints only the package name).
+- **Reads only on your tap:** the screen is read only after you tap the bubble and then a paragraph; accessibility events are ignored.
+- **No other app can drive it:** only Android can connect to the service (`BIND_ACCESSIBILITY_SERVICE`), and the clipboard activity is not exported.
+- **Nothing logged:** logcat shows only the paragraph length and timing, never the text.
+- **Updates must be signed with your key:** see Build. A tampered APK signed with another key cannot install over yours.
+- **The voice engine is the one way out:** every paragraph is handed to the phone's default TTS engine. If that engine has internet permission, block its network access (Settings -> Apps -> engine -> Mobile data / allowed networks) once its voices are downloaded.
+
+## How a tap becomes a paragraph
+
+`ReadService.ParagraphFinder` finds the app window under the tap, then the smallest text node at that point.
+
+- **Native apps (Claude):** each paragraph is its own text node, read as is. If a node holds several paragraphs, the character under the finger is located (`EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY`) and only its paragraph is kept.
+- **Web pages (Brave/Chrome):** a paragraph is split into pieces at every link. When the tapped piece shares a line with its siblings, ClipSpeak climbs to the container and joins all its pieces. Inside a WebView, container bounds are unreliable, so every node is visited (capped at 6000).
+- The service subscribes to all accessibility event types (`res/xml/read_service.xml`, `typeAllMask`): Chromium only builds the page tree for services that do. Events are ignored.
+
+## Download
+
+Grab the APK from the [Releases](https://github.com/brchn6/clipspeak/releases) page, copy it to your phone and open it (allow "Install unknown apps" for your file manager when asked).
 
 ## Build (no gradle)
 
 Requires an Android SDK (platform 35 + build-tools 35) and a JDK 17.
 
 ```bash
-./build.sh        # produces out/ClipSpeak.apk
-adb install -r out/ClipSpeak.apk
+./build.sh                                   # produces out/ClipSpeak.apk
+adb install -r --no-incremental out/ClipSpeak.apk
 ```
 
 Set `ANDROID_HOME` and `JAVA_HOME` if your SDK/JDK live elsewhere.
 
+**Signing key:** `~/.config/clipspeak/debug.keystore` (override with `CLIPSPEAK_KEYSTORE`). It lives outside `out/` because `out/` is wiped on every build. Keep it: an APK signed with a new key cannot update the installed app (you would have to uninstall first). Never commit it.
+
+## Verify on a phone
+
+```bash
+adb logcat -c
+# tap the bubble, then a paragraph, on the phone
+adb logcat -d -s ClipSpeak
+```
+
+Expected: `armed`, `search: visited=N best=android.widget.TextView`, `tap X,Y -> paragraph of N chars in M ms`, and after speaking `onDone ...:last`.
+
 ## Layout
 
-- `java/com/clipspeak/MainActivity.java` - bubble overlay, tap/drag handling, TTS lifecycle
-- `java/com/clipspeak/ReaderActivity.java` - briefly takes focus to read the clipboard (required on Android 10+) and speaks
-- `res/drawable/ic_launcher.png` - launcher icon
+- `java/com/clipspeak/ReadService.java` - accessibility service: bubble, tap catcher, TTS, paragraph finder
+- `java/com/clipspeak/MainActivity.java` - settings screen: reader status, speed slider, test button
+- `java/com/clipspeak/ReaderActivity.java` - briefly takes focus to read the clipboard (Android 10+) for long-press
+- `res/xml/read_service.xml` - accessibility service config
+- `res/values/strings.xml` - service description shown in Settings
 - `build.sh` - resource compile, javac, dex, align, sign

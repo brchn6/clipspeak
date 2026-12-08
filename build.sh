@@ -40,7 +40,10 @@ echo "[5/6] zipalign"
 "$BT/zipalign" -f 4 "$OUT/app-unsigned.apk" "$OUT/app-aligned.apk"
 
 echo "[6/6] sign"
-KS="$OUT/debug.keystore"
+# The key lives outside out/ (wiped every build) so updates install over the
+# old app. Losing it means uninstalling ClipSpeak before the next update.
+KS="${CLIPSPEAK_KEYSTORE:-$HOME/.config/clipspeak/debug.keystore}"
+mkdir -p "$(dirname "$KS")"
 if [ ! -f "$KS" ]; then
     "$KEYTOOL" -genkeypair -keystore "$KS" -storepass android \
         -alias androiddebugkey -keypass android \

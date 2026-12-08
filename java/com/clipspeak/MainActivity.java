@@ -2,204 +2,118 @@ package com.clipspeak;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.content.Context;
-import android.graphics.PixelFormat;
-import android.graphics.drawable.GradientDrawable;
-import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
-import android.speech.tts.TextToSpeech;
-import android.view.Gravity;
-import android.view.MotionEvent;
-import android.view.View;
-import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.Locale;
 
 /**
- * ClipSpeak: a floating bubble that reads the clipboard aloud.
- *
- * Flow: select text in any app (e.g. Brave reading mode) -> tap Copy ->
- * tap the floating bubble -> the default TTS engine reads it aloud.
- * Tap the bubble again to stop.
- *
- * No accessibility service, no intrusive permissions: only the overlay
- * permission (one-time grant) is needed.
+ * ClipSpeak settings: reading speed and whether the background reader is on.
+ * The bubble and the voice live in ReadService, so closing this screen
+ * changes nothing.
  */
 public class MainActivity extends Activity {
 
-    private static final int REQ_OVERLAY = 1001;
+    private static final float MIN_RATE = 0.5f;
+    private static final float MAX_RATE = 3.0f;
+    private static final float STEP = 0.05f;
 
-    /** Shared TTS engine instance, used by both activities. */
-    static TextToSpeech tts;
-    static boolean ttsReady = false;
-
-    private WindowManager wm;
-    private TextView bubble;
-    private WindowManager.LayoutParams bubbleParams;
-    private boolean bubbleShown = false;
-
-    private float touchStartRawX, touchStartRawY;
-    private int startX, startY;
-    private boolean dragged;
-
-    @Override
-    protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
-        wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
-
-        if (tts == null) {
-            tts = new TextToSpeech(this, status -> {
-                if (status == TextToSpeech.SUCCESS) {
-                    int r = tts.setLanguage(Locale.getDefault());
-                    ttsReady = (r != TextToSpeech.LANG_MISSING_DATA
-                            && r != TextToSpeech.LANG_NOT_SUPPORTED);
-                }
-            });
-        }
-
-        setContentView(buildUi());
-    }
+    private static final String SAMPLE =
+            "This is ClipSpeak reading at the speed you picked. "
+                    + "Tap the bubble, then tap a paragraph to hear it.";
 
     @Override
     protected void onResume() {
         super.onResume();
-        // Rebuild the button state after returning from the permission screen.
         setContentView(buildUi());
-        if (Settings.canDrawOverlays(this) && !bubbleShown) {
-            showBubble();
-        }
     }
 
-    @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        if (bubbleShown) {
-            try {
-                wm.removeView(bubble);
-            } catch (Exception ignored) {
-            }
-            bubbleShown = false;
-        }
-        if (tts != null) {
-            tts.shutdown();
-            tts = null;
-            ttsReady = false;
-        }
-    }
-
-    private View buildUi() {
+    private LinearLayout buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(24), dp(24), dp(24), dp(24));
+        root.setPadding(dp(24), dp(32), dp(24), dp(24));
 
         TextView title = new TextView(this);
         title.setText("ClipSpeak");
-        title.setTextSize(22);
+        title.setTextSize(24);
+        root.addView(title);
 
-        TextView desc = new TextView(this);
-        desc.setText("1. Select text (e.g. in Brave reading mode)\n"
-                + "2. Tap Copy\n"
-                + "3. Tap the floating \uD83D\uDD0A bubble to hear it read aloud\n"
-                + "4. Tap the bubble again to stop\n\n"
-                + "The bubble floats over every app. Drag it to move it.");
-        desc.setTextSize(14);
-        desc.setPadding(0, dp(12), 0, dp(16));
+        boolean on = ReadService.instance != null;
+        TextView status = new TextView(this);
+        status.setText(on ? "● Reader is ON" : "● Reader is OFF");
+        status.setTextColor(on ? 0xFF2E7D32 : 0xFFC62828);
+        status.setTextSize(16);
+        status.setPadding(0, dp(12), 0, dp(4));
+        root.addView(status);
 
-        Button action = new Button(this);
-        if (Settings.canDrawOverlays(this)) {
-            action.setText("Start floating button");
-            action.setOnClickListener(v -> showBubble());
-        } else {
-            action.setText("Grant overlay permission");
-            action.setOnClickListener(v -> {
-                Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:" + getPackageName()));
-                startActivityForResult(i, REQ_OVERLAY);
+        if (!on) {
+            Button enable = new Button(this);
+            enable.setText("Turn on the reader");
+            enable.setOnClickListener(v -> {
+                Toast.makeText(this, "Open \"Installed apps\" -> ClipSpeak -> On",
+                        Toast.LENGTH_LONG).show();
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
             });
+            root.addView(enable);
         }
 
-        root.addView(title);
-        root.addView(desc);
-        root.addView(action);
+        // ---- speed
+        TextView speedLabel = new TextView(this);
+        speedLabel.setTextSize(18);
+        speedLabel.setPadding(0, dp(24), 0, dp(4));
+        root.addView(speedLabel);
+
+        SeekBar speed = new SeekBar(this);
+        int steps = Math.round((MAX_RATE - MIN_RATE) / STEP);
+        speed.setMax(steps);
+        float rate = ReadService.savedRate(this);
+        speed.setProgress(Math.round((rate - MIN_RATE) / STEP));
+        speedLabel.setText(label(rate));
+        speed.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
+                float r = MIN_RATE + p * STEP;
+                speedLabel.setText(label(r));
+                getSharedPreferences(ReadService.PREFS, MODE_PRIVATE).edit()
+                        .putFloat(ReadService.PREF_RATE, r).apply();
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) { }
+            @Override public void onStopTrackingTouch(SeekBar s) { }
+        });
+        root.addView(speed);
+
+        Button test = new Button(this);
+        test.setText("Test this speed");
+        test.setOnClickListener(v -> {
+            if (ReadService.instance == null) {
+                Toast.makeText(this, "Turn on the reader first", Toast.LENGTH_SHORT).show();
+            } else {
+                ReadService.instance.speak(SAMPLE);
+            }
+        });
+        root.addView(test);
+
+        // ---- how to use
+        TextView how = new TextView(this);
+        how.setText("How to use\n\n"
+                + "• Tap the 🔊 bubble: it turns orange.\n"
+                + "• Tap any paragraph on screen: it is read aloud, then stops.\n"
+                + "• Tap the bubble while it is green to stop reading.\n"
+                + "• Long-press the bubble to read what you copied.\n"
+                + "• Drag the bubble to move it.\n\n"
+                + "Speed changes apply from the next paragraph.");
+        how.setTextSize(14);
+        how.setPadding(0, dp(24), 0, 0);
+        root.addView(how);
         return root;
     }
 
-    private void showBubble() {
-        if (bubbleShown || !Settings.canDrawOverlays(this)) {
-            return;
-        }
-
-        bubble = new TextView(this);
-        bubble.setText("\uD83D\uDD0A");
-        bubble.setTextSize(20);
-        bubble.setTextColor(0xFFFFFFFF);
-        bubble.setGravity(Gravity.CENTER);
-
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(0xFF1E88E5);
-        bubble.setBackground(bg);
-
-        int size = dp(56);
-        bubbleParams = new WindowManager.LayoutParams(
-                size, size,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                PixelFormat.TRANSLUCENT);
-        bubbleParams.gravity = Gravity.TOP | Gravity.END;
-        bubbleParams.x = dp(12);
-        bubbleParams.y = dp(140);
-
-        bubble.setOnTouchListener((v, ev) -> {
-            switch (ev.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    dragged = false;
-                    touchStartRawX = ev.getRawX();
-                    touchStartRawY = ev.getRawY();
-                    startX = bubbleParams.x;
-                    startY = bubbleParams.y;
-                    return true;
-                case MotionEvent.ACTION_MOVE:
-                    if (Math.abs(ev.getRawX() - touchStartRawX) > dp(8)
-                            || Math.abs(ev.getRawY() - touchStartRawY) > dp(8)) {
-                        dragged = true;
-                        bubbleParams.x = startX + (int) (ev.getRawX() - touchStartRawX);
-                        bubbleParams.y = startY + (int) (ev.getRawY() - touchStartRawY);
-                        wm.updateViewLayout(bubble, bubbleParams);
-                    }
-                    return true;
-                case MotionEvent.ACTION_UP:
-                    if (!dragged) {
-                        onBubbleTap();
-                    }
-                    return true;
-            }
-            return false;
-        });
-
-        wm.addView(bubble, bubbleParams);
-        bubbleShown = true;
-        Toast.makeText(this, "Bubble is up. Select text, Copy, then tap it.", Toast.LENGTH_LONG).show();
-    }
-
-    private void onBubbleTap() {
-        if (tts != null && tts.isSpeaking()) {
-            tts.stop();
-            return;
-        }
-        if (!ttsReady) {
-            Toast.makeText(this, "Voice engine is still loading, try again", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        // ReaderActivity briefly takes focus (required to read the clipboard on
-        // Android 10+), reads it aloud, and closes itself.
-        startActivity(new Intent(this, ReaderActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION));
+    private static String label(float r) {
+        return String.format(Locale.US, "Reading speed: %.2fx", r);
     }
 
     private int dp(int v) {

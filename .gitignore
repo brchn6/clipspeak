@@ -6,3 +6,6 @@ out/
 .idea/
 *.iml
 .DS_Store
+
+# Local agent memory (never commit)
+.memory/

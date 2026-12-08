@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="service_description">Shows the ClipSpeak bubble. Tap the bubble, then tap a paragraph in any app to hear it read aloud. Text is read only after your tap and never leaves the phone.</string>
+</resources>

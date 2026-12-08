@@ -5,7 +5,6 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.os.Bundle;
-import android.speech.tts.TextToSpeech;
 import android.widget.Toast;
 
 /**
@@ -27,10 +26,10 @@ public class ReaderActivity extends Activity {
         if (text.isEmpty()) {
             Toast.makeText(this, "Clipboard is empty - select text and tap Copy first",
                     Toast.LENGTH_LONG).show();
-        } else if (MainActivity.tts != null && MainActivity.ttsReady) {
-            MainActivity.tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "clipspeak");
+        } else if (ReadService.instance != null) {
+            ReadService.instance.speak(text);
         } else {
-            Toast.makeText(this, "Voice engine is not ready", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Turn on the ClipSpeak reader first", Toast.LENGTH_SHORT).show();
         }
         finish();
     }
