@@ -12,7 +12,8 @@ Tap the floating paperclip bubble (it turns orange), then tap any paragraph on s
 | Then tap any paragraph | That paragraph is read aloud (bubble green), then it stops |
 | Tap the bubble while orange | Cancel tap-to-read |
 | Tap the bubble while green | Stop reading |
-| Long-press the bubble | Read what you copied to the clipboard |
+| Long-press the bubble | Open the ClipSpeak app |
+| "Read what I copied" in the app | Read the clipboard aloud |
 | Drag the bubble | Move it |
 | Drag the bubble onto the ✕ at the bottom | Hide the paperclip (reader stays on, reads nothing) |
 | ClipSpeak tile in Quick Settings | One tap shows or hides the paperclip; opens the app if the reader is off |
@@ -91,7 +92,7 @@ Expected: `armed`, `search: visited=N best=android.widget.TextView`, `tap X,Y ->
 - `java/com/clipspeak/ClipTile.java` - Quick Settings tile: show/hide the paperclip
 - `res/drawable/ic_tile.xml` - the tile's paperclip icon
 - `java/com/clipspeak/MainActivity.java` - settings screen: reader status, speed slider, test button, bubble look
-- `java/com/clipspeak/ReaderActivity.java` - briefly takes focus to read the clipboard (Android 10+) for long-press
+- `java/com/clipspeak/ReaderActivity.java` - briefly takes focus to read the clipboard (Android 10+) for the "Read what I copied" button
 - `res/xml/read_service.xml` - accessibility service config
 - `res/values/strings.xml` - service description shown in Settings
 - `build.sh` - resource compile, javac, dex, align, sign

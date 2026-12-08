@@ -40,7 +40,7 @@ import java.util.Locale;
  * Bubble tap:        arm tap-to-read (bubble turns orange); the next tap
  *                    anywhere reads the paragraph under the finger, then stops.
  *                    Tap the bubble while armed to cancel, while speaking to stop.
- * Bubble long-press: read the clipboard (the original ClipSpeak flow).
+ * Bubble long-press: open the ClipSpeak app.
  */
 public class ReadService extends AccessibilityService {
 
@@ -80,7 +80,7 @@ public class ReadService extends AccessibilityService {
     private boolean dragged, longPressed;
     private final Runnable longPress = () -> {
         longPressed = true;
-        readClipboard();
+        openApp();
     };
 
     // ---------------------------------------------------------------- lifecycle
@@ -457,10 +457,13 @@ public class ReadService extends AccessibilityService {
         return out;
     }
 
-    private void readClipboard() {
-        // Reading the clipboard needs a focused activity on Android 10+.
-        startActivity(new Intent(this, ReaderActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION));
+    /** Long-press on the bubble: open the ClipSpeak app (settings). */
+    private void openApp() {
+        if (bubble != null) bubble.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        disarm();
+        startActivity(new Intent(this, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
+        Log.d(TAG, "long-press: opened app");
     }
 
     private int dp(int v) {

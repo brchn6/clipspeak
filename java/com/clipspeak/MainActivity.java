@@ -135,6 +135,15 @@ public class MainActivity extends Activity {
         });
         root.addView(test);
 
+        Button copied = new Button(this);
+        copied.setText("Read what I copied");
+        copied.setOnClickListener(v -> {
+            // ReaderActivity reads the clipboard (needs focus on Android 10+) and speaks it.
+            startActivity(new Intent(this, ReaderActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION));
+        });
+        root.addView(copied);
+
         // ---- bubble look
         TextView lookLabel = new TextView(this);
         boolean photo = ReadService.LOOK_PHOTO.equals(prefs().getString(
@@ -162,7 +171,7 @@ public class MainActivity extends Activity {
                 + "• Tap the paperclip bubble: it turns orange.\n"
                 + "• Tap any paragraph on screen: it is read aloud, then stops.\n"
                 + "• Tap it while it is green to stop reading.\n"
-                + "• Long-press the bubble to read what you copied.\n"
+                + "• Long-press the bubble to open this app.\n"
                 + "• Drag the bubble to move it.\n\n"
                 + "Speed changes apply from the next paragraph.");
         how.setTextSize(14);
