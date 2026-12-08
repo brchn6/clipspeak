@@ -8,6 +8,8 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -66,6 +68,11 @@ public class ReadService extends AccessibilityService {
     private View catcher;
     private boolean armed;
     private boolean speaking;
+
+    /** Drag-to-close target shown at the bottom while the bubble is dragged. */
+    private CloseTarget closeTarget;
+    private boolean overClose;
+    private final int[] loc = new int[2];
 
     private float downRawX, downRawY;
     private int startX, startY;
@@ -156,20 +163,28 @@ public class ReadService extends AccessibilityService {
                     main.postDelayed(longPress, 600);
                     return true;
                 case MotionEvent.ACTION_MOVE:
-                    if (Math.abs(ev.getRawX() - downRawX) > dp(8)
+                    if (dragged || Math.abs(ev.getRawX() - downRawX) > dp(8)
                             || Math.abs(ev.getRawY() - downRawY) > dp(8)) {
-                        dragged = true;
-                        main.removeCallbacks(longPress);
+                        if (!dragged) {
+                            dragged = true;
+                            main.removeCallbacks(longPress);
+                            showCloseTarget();
+                        }
                         // Gravity END: x grows leftwards.
                         bubbleParams.x = startX - (int) (ev.getRawX() - downRawX);
                         bubbleParams.y = startY + (int) (ev.getRawY() - downRawY);
                         wm.updateViewLayout(bubble, bubbleParams);
+                        updateOverClose(ev.getRawX(), ev.getRawY());
                     }
                     return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
                     main.removeCallbacks(longPress);
-                    if (!dragged && !longPressed && ev.getActionMasked() == MotionEvent.ACTION_UP) {
+                    boolean close = dragged && overClose && ev.getActionMasked() == MotionEvent.ACTION_UP;
+                    hideCloseTarget();
+                    if (close) {
+                        turnOff();
+                    } else if (!dragged && !longPressed && ev.getActionMasked() == MotionEvent.ACTION_UP) {
                         onBubbleTap();
                     }
                     return true;
@@ -186,6 +201,89 @@ public class ReadService extends AccessibilityService {
             disarm();
         } else {
             arm();
+        }
+    }
+
+    // -------------------------------------------------------------- turning off
+
+    /**
+     * Switch the reader off completely, exactly like the switch in
+     * Settings -> Accessibility. Turn it back on from the ClipSpeak app.
+     */
+    void turnOff() {
+        stopSpeaking();
+        disarm();
+        Toast.makeText(this, "ClipSpeak is off. Open the ClipSpeak app to turn it back on.",
+                Toast.LENGTH_LONG).show();
+        Log.d(TAG, "turned off by user");
+        disableSelf();
+    }
+
+    private void showCloseTarget() {
+        if (closeTarget != null) return;
+        closeTarget = new CloseTarget(this);
+        int size = dp(72);
+        WindowManager.LayoutParams p = new WindowManager.LayoutParams(size, size,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                PixelFormat.TRANSLUCENT);
+        p.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        p.y = dp(64);
+        wm.addView(closeTarget, p);
+        overClose = false;
+    }
+
+    private void hideCloseTarget() {
+        if (closeTarget != null) {
+            try { wm.removeView(closeTarget); } catch (Exception ignored) { }
+            closeTarget = null;
+        }
+        overClose = false;
+    }
+
+    /** Is the finger over the close target? Highlights it when it is. */
+    private void updateOverClose(float rawX, float rawY) {
+        if (closeTarget == null || closeTarget.getWidth() == 0) return;
+        closeTarget.getLocationOnScreen(loc);
+        float cx = loc[0] + closeTarget.getWidth() / 2f;
+        float cy = loc[1] + closeTarget.getHeight() / 2f;
+        boolean over = Math.hypot(rawX - cx, rawY - cy) < dp(64);
+        if (over != overClose) {
+            overClose = over;
+            closeTarget.setActive(over);
+            if (over) bubble.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        }
+    }
+
+    /** A dark circle with an X; turns red and grows when the bubble is over it. */
+    static final class CloseTarget extends View {
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint cross = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private boolean active;
+
+        CloseTarget(Context c) {
+            super(c);
+            cross.setColor(0xFFFFFFFF);
+            cross.setStyle(Paint.Style.STROKE);
+            cross.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        void setActive(boolean a) {
+            active = a;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight();
+            float r = Math.min(w, h) / 2f * (active ? 1f : 0.8f);
+            fill.setColor(active ? 0xF0D32F2F : 0xCC263238);
+            c.drawCircle(w / 2, h / 2, r, fill);
+            float a = r * 0.35f;
+            cross.setStrokeWidth(r * 0.12f);
+            c.drawLine(w / 2 - a, h / 2 - a, w / 2 + a, h / 2 + a, cross);
+            c.drawLine(w / 2 + a, h / 2 - a, w / 2 - a, h / 2 + a, cross);
         }
     }
 

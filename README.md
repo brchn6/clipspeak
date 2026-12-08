@@ -14,6 +14,7 @@ Tap the floating paperclip bubble (it turns orange), then tap any paragraph on s
 | Tap the bubble while green | Stop reading |
 | Long-press the bubble | Read what you copied to the clipboard |
 | Drag the bubble | Move it |
+| Drag the bubble onto the ✕ at the bottom | Turn ClipSpeak off (stays installed, settings kept) |
 
 **Bubble look:** the default is ClipSpeak's paperclip mascot (blinks while waiting, leans and points when ready, bounces and talks while reading). "My picture..." in the app uses any image from your gallery instead, cropped to a circle with a state-coloured ring. The picker needs no permission; a 256 px copy is kept in the app's private storage (`files/bubble.png`).
 
@@ -34,7 +35,7 @@ ClipSpeak's reader is an accessibility service: it is the only way Android lets 
 - **On the phone (Samsung):** Settings -> Accessibility -> Installed apps -> ClipSpeak -> On -> Allow.
 - **Installed from a downloaded APK** (not adb), Android 13+: the switch may be greyed out as "Restricted setting". Go to Settings -> Apps -> ClipSpeak -> ⋮ -> Allow restricted settings, then turn it on.
 
-Turn it off: `adb shell settings delete secure enabled_accessibility_services`, or the same Settings switch.
+Turn it off (the app stays installed and keeps your settings): drag the paperclip onto the ✕ that appears at the bottom while dragging, tap "Turn off" in the ClipSpeak app, use the same Settings switch, or `adb shell settings delete secure enabled_accessibility_services`. The first two call `AccessibilityService.disableSelf()`. Turn it back on with "Turn on the reader" in the app.
 
 ## Privacy and security
 

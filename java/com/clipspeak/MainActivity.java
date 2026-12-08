@@ -62,7 +62,20 @@ public class MainActivity extends Activity {
         status.setPadding(0, dp(12), 0, dp(4));
         root.addView(status);
 
-        if (!on) {
+        if (on) {
+            Button off = new Button(this);
+            off.setText("Turn off (keeps the app and your settings)");
+            off.setOnClickListener(v -> {
+                if (ReadService.instance != null) ReadService.instance.turnOff();
+                // The service stops a moment later; then show the OFF state.
+                root.postDelayed(() -> setContentView(buildUi()), 400);
+            });
+            root.addView(off);
+            TextView tip = new TextView(this);
+            tip.setText("Or drag the paperclip onto the ✕ that appears at the bottom of the screen.");
+            tip.setTextSize(13);
+            root.addView(tip);
+        } else {
             Button enable = new Button(this);
             enable.setText("Turn on the reader");
             enable.setOnClickListener(v -> {
