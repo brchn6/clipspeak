@@ -7,7 +7,7 @@ import android.content.SharedPreferences;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RectF;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.BitmapFactory;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -22,9 +22,9 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
-import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -47,9 +47,11 @@ public class ReadService extends AccessibilityService {
     static final String PREF_RATE = "rate";
     static final float DEFAULT_RATE = 1.0f;
 
-    private static final int COLOR_IDLE = 0xFF1E88E5;
-    private static final int COLOR_ARMED = 0xFFFB8C00;
-    private static final int COLOR_SPEAKING = 0xFF43A047;
+    static final String PREF_LOOK = "look";
+    static final String LOOK_CLIP = "clip";
+    static final String LOOK_PHOTO = "photo";
+    /** The user's picture, cropped and shrunk, in the app's private storage. */
+    static final String PHOTO_FILE = "bubble.png";
 
     /** The running service, or null when it is switched off. */
     static ReadService instance;
@@ -59,7 +61,7 @@ public class ReadService extends AccessibilityService {
     private TextToSpeech tts;
     private boolean ttsReady;
 
-    private TextView bubble;
+    private MascotView bubble;
     private WindowManager.LayoutParams bubbleParams;
     private View catcher;
     private boolean armed;
@@ -130,13 +132,10 @@ public class ReadService extends AccessibilityService {
     // ------------------------------------------------------------------- bubble
 
     private void showBubble() {
-        bubble = new TextView(this);
-        bubble.setText("🔊");
-        bubble.setTextSize(20);
-        bubble.setGravity(Gravity.CENTER);
-        setBubbleColor(COLOR_IDLE);
+        bubble = new MascotView(this);
+        refreshLook();
 
-        int size = dp(56);
+        int size = dp(64);
         bubbleParams = new WindowManager.LayoutParams(size, size,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
@@ -190,16 +189,24 @@ public class ReadService extends AccessibilityService {
         }
     }
 
-    private void setBubbleColor(int color) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(color);
-        bubble.setBackground(bg);
+    /** Show the bubble's state: waiting, ready to read, or reading. */
+    private void updateBubble() {
+        if (bubble == null) return;
+        bubble.setState(armed ? MascotView.ARMED : speaking ? MascotView.SPEAKING : MascotView.IDLE);
     }
 
     private void setSpeaking(boolean s) {
         speaking = s;
-        if (bubble != null && !armed) setBubbleColor(s ? COLOR_SPEAKING : COLOR_IDLE);
+        updateBubble();
+    }
+
+    /** Apply the "Bubble look" setting: the paperclip, or the user's picture. */
+    void refreshLook() {
+        if (bubble == null) return;
+        boolean usePhoto = LOOK_PHOTO.equals(getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getString(PREF_LOOK, LOOK_CLIP));
+        File f = new File(getFilesDir(), PHOTO_FILE);
+        bubble.setPhoto(usePhoto && f.exists() ? BitmapFactory.decodeFile(f.getPath()) : null);
     }
 
     // ---------------------------------------------------------- tap-to-read mode
@@ -232,7 +239,7 @@ public class ReadService extends AccessibilityService {
         wm.removeView(bubble);
         wm.addView(bubble, bubbleParams);
         armed = true;
-        setBubbleColor(COLOR_ARMED);
+        updateBubble();
         Log.d(TAG, "armed");
     }
 
@@ -242,7 +249,7 @@ public class ReadService extends AccessibilityService {
             catcher = null;
         }
         armed = false;
-        if (bubble != null) setBubbleColor(speaking ? COLOR_SPEAKING : COLOR_IDLE);
+        updateBubble();
     }
 
     /** Public entry point for adb testing and for the tap catcher. */
@@ -391,7 +398,13 @@ public class ReadService extends AccessibilityService {
             }
             if (!childHasText) {
                 String t = textOf(n);
-                if (!t.matches("\\s*\\[\\d+\\]\\s*")) sb.append(t);  // skip citation marks
+                if (t.isEmpty() || t.matches("\\s*\\[\\d+\\]\\s*")) return;  // skip citation marks
+                // Web runs carry their own spaces; separate cells/blocks that do not.
+                if (sb.length() > 0 && !Character.isWhitespace(sb.charAt(sb.length() - 1))
+                        && !Character.isWhitespace(t.charAt(0)) && ".,;:!?)]".indexOf(t.charAt(0)) < 0) {
+                    sb.append(' ');
+                }
+                sb.append(t);
             }
         }
 
@@ -466,10 +479,12 @@ public class ReadService extends AccessibilityService {
                 idx = Math.min(text.length() - 1, Math.max(0, (int) (f * text.length())));
                 Log.d(TAG, "char index estimated: " + idx);
             }
-            String sep = text.contains("\n\n") ? "\n\n" : "\n";
-            int start = text.lastIndexOf(sep, idx);
-            start = start < 0 ? 0 : start + sep.length();
-            int end = text.indexOf(sep, idx);
+            // Every line is its own paragraph: apps wrap long lines softly, so a
+            // hard line break means a new paragraph or a new bullet item.
+            while (idx > 0 && text.charAt(idx) == '\n') idx--;   // tapped a gap: take the line above
+            int start = text.lastIndexOf('\n', idx);
+            start = start < 0 ? 0 : start + 1;
+            int end = text.indexOf('\n', idx);
             if (end < 0) end = text.length();
             if (start >= end) return text;
             return text.substring(start, end);

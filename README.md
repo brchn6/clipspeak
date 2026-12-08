@@ -2,7 +2,7 @@
 
 A tiny Android app that reads text aloud from any app, at a speed you set.
 
-Tap the floating 🔊 bubble (it turns orange), then tap any paragraph on screen: ClipSpeak reads that whole paragraph aloud and stops. Built for listening to long Claude answers, and works in Brave, Chrome and other apps too.
+Tap the floating paperclip bubble (it turns orange), then tap any paragraph on screen: ClipSpeak reads that whole paragraph aloud and stops. Built for listening to long Claude answers, and works in Brave, Chrome and other apps too.
 
 ## Usage
 
@@ -14,6 +14,8 @@ Tap the floating 🔊 bubble (it turns orange), then tap any paragraph on screen
 | Tap the bubble while green | Stop reading |
 | Long-press the bubble | Read what you copied to the clipboard |
 | Drag the bubble | Move it |
+
+**Bubble look:** the default is ClipSpeak's paperclip mascot (blinks while waiting, leans and points when ready, bounces and talks while reading). "My picture..." in the app uses any image from your gallery instead, cropped to a circle with a state-coloured ring. The picker needs no permission; a 256 px copy is kept in the app's private storage (`files/bubble.png`).
 
 Reading speed (0.5x to 3.0x) is set in the ClipSpeak app; "Test this speed" plays a sample. A new speed applies from the next paragraph.
 
@@ -47,7 +49,7 @@ Turn it off: `adb shell settings delete secure enabled_accessibility_services`, 
 
 `ReadService.ParagraphFinder` finds the app window under the tap, then the smallest text node at that point.
 
-- **Native apps (Claude):** each paragraph is its own text node, read as is. If a node holds several paragraphs, the character under the finger is located (`EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY`) and only its paragraph is kept.
+- **Native apps (Claude):** each paragraph is its own text node, read as is. If a node holds several lines (a bullet list), the character under the finger is located (`EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY`) and only its line is kept: every hard line break starts a new paragraph or bullet.
 - **Web pages (Brave/Chrome):** a paragraph is split into pieces at every link. When the tapped piece shares a line with its siblings, ClipSpeak climbs to the container and joins all its pieces. Inside a WebView, container bounds are unreliable, so every node is visited (capped at 6000).
 - The service subscribes to all accessibility event types (`res/xml/read_service.xml`, `typeAllMask`): Chromium only builds the page tree for services that do. Events are ignored.
 
@@ -81,7 +83,8 @@ Expected: `armed`, `search: visited=N best=android.widget.TextView`, `tap X,Y ->
 ## Layout
 
 - `java/com/clipspeak/ReadService.java` - accessibility service: bubble, tap catcher, TTS, paragraph finder
-- `java/com/clipspeak/MainActivity.java` - settings screen: reader status, speed slider, test button
+- `java/com/clipspeak/MascotView.java` - the bubble: paperclip mascot drawn in code, or the user's picture; animates per state
+- `java/com/clipspeak/MainActivity.java` - settings screen: reader status, speed slider, test button, bubble look
 - `java/com/clipspeak/ReaderActivity.java` - briefly takes focus to read the clipboard (Android 10+) for long-press
 - `res/xml/read_service.xml` - accessibility service config
 - `res/values/strings.xml` - service description shown in Settings

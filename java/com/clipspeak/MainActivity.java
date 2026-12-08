@@ -2,7 +2,13 @@ package com.clipspeak;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -10,6 +16,9 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.util.Locale;
 
 /**
@@ -22,6 +31,8 @@ public class MainActivity extends Activity {
     private static final float MIN_RATE = 0.5f;
     private static final float MAX_RATE = 3.0f;
     private static final float STEP = 0.05f;
+    private static final int REQ_PICTURE = 7;
+    private static final int PHOTO_PX = 256;
 
     private static final String SAMPLE =
             "This is ClipSpeak reading at the speed you picked. "
@@ -97,12 +108,33 @@ public class MainActivity extends Activity {
         });
         root.addView(test);
 
+        // ---- bubble look
+        TextView lookLabel = new TextView(this);
+        boolean photo = ReadService.LOOK_PHOTO.equals(prefs().getString(
+                ReadService.PREF_LOOK, ReadService.LOOK_CLIP));
+        lookLabel.setText("Bubble look: " + (photo ? "my picture" : "paperclip"));
+        lookLabel.setTextSize(18);
+        lookLabel.setPadding(0, dp(24), 0, dp(4));
+        root.addView(lookLabel);
+
+        LinearLayout lookRow = new LinearLayout(this);
+        lookRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button clipBtn = new Button(this);
+        clipBtn.setText("Paperclip");
+        clipBtn.setOnClickListener(v -> setLook(ReadService.LOOK_CLIP));
+        Button photoBtn = new Button(this);
+        photoBtn.setText("My picture…");
+        photoBtn.setOnClickListener(v -> pickPicture());
+        lookRow.addView(clipBtn);
+        lookRow.addView(photoBtn);
+        root.addView(lookRow);
+
         // ---- how to use
         TextView how = new TextView(this);
         how.setText("How to use\n\n"
-                + "• Tap the 🔊 bubble: it turns orange.\n"
+                + "• Tap the paperclip bubble: it turns orange.\n"
                 + "• Tap any paragraph on screen: it is read aloud, then stops.\n"
-                + "• Tap the bubble while it is green to stop reading.\n"
+                + "• Tap it while it is green to stop reading.\n"
                 + "• Long-press the bubble to read what you copied.\n"
                 + "• Drag the bubble to move it.\n\n"
                 + "Speed changes apply from the next paragraph.");
@@ -110,6 +142,62 @@ public class MainActivity extends Activity {
         how.setPadding(0, dp(24), 0, 0);
         root.addView(how);
         return root;
+    }
+
+    // ------------------------------------------------------------ bubble look
+
+    private SharedPreferences prefs() {
+        return getSharedPreferences(ReadService.PREFS, MODE_PRIVATE);
+    }
+
+    private void setLook(String look) {
+        prefs().edit().putString(ReadService.PREF_LOOK, look).apply();
+        if (ReadService.instance != null) ReadService.instance.refreshLook();
+        setContentView(buildUi());
+    }
+
+    /** Android's own picker: no storage permission needed. */
+    private void pickPicture() {
+        Intent i = Build.VERSION.SDK_INT >= 33
+                ? new Intent(MediaStore.ACTION_PICK_IMAGES)
+                : new Intent(Intent.ACTION_GET_CONTENT).setType("image/*");
+        startActivityForResult(i, REQ_PICTURE);
+    }
+
+    @Override
+    protected void onActivityResult(int req, int result, Intent data) {
+        super.onActivityResult(req, result, data);
+        if (req != REQ_PICTURE || result != RESULT_OK || data == null || data.getData() == null) return;
+        try {
+            savePicture(data.getData());
+            setLook(ReadService.LOOK_PHOTO);
+        } catch (Exception e) {
+            Toast.makeText(this, "Could not use that picture", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** Crop the picture to a square, shrink it and keep a private copy. */
+    private void savePicture(Uri uri) throws Exception {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            BitmapFactory.decodeStream(in, null, o);
+        }
+        int sample = 1;
+        while (Math.min(o.outWidth, o.outHeight) / (sample * 2) >= PHOTO_PX) sample *= 2;
+        o = new BitmapFactory.Options();
+        o.inSampleSize = sample;
+        Bitmap b;
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            b = BitmapFactory.decodeStream(in, null, o);
+        }
+        if (b == null) throw new IllegalArgumentException("not an image");
+        int side = Math.min(b.getWidth(), b.getHeight());
+        Bitmap square = Bitmap.createBitmap(b, (b.getWidth() - side) / 2, (b.getHeight() - side) / 2, side, side);
+        Bitmap small = Bitmap.createScaledBitmap(square, PHOTO_PX, PHOTO_PX, true);
+        try (FileOutputStream out = new FileOutputStream(new File(getFilesDir(), ReadService.PHOTO_FILE))) {
+            small.compress(Bitmap.CompressFormat.PNG, 100, out);
+        }
     }
 
     private static String label(float r) {
