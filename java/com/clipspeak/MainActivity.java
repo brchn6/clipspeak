@@ -36,7 +36,7 @@ public class MainActivity extends Activity {
 
     private static final String SAMPLE =
             "This is ClipSpeak reading at the speed you picked. "
-                    + "Tap the bubble, then tap a paragraph to hear it.";
+                    + "Tap the bubble, then press a paragraph to hear it.";
 
     @Override
     protected void onResume() {
@@ -169,8 +169,10 @@ public class MainActivity extends Activity {
         TextView how = new TextView(this);
         how.setText("How to use\n\n"
                 + "• Tap the paperclip bubble: it turns orange.\n"
-                + "• Tap any paragraph on screen: it is read aloud, then stops.\n"
-                + "• Tap it while it is green to stop reading.\n"
+                + "• Press a paragraph on screen: it lights up, showing what will be read.\n"
+                + "• Slide your finger to light up more paragraphs.\n"
+                + "• Lift your finger: the lit text is read aloud, then it stops.\n"
+                + "• Tap the bubble while it is green to stop reading.\n"
                 + "• Long-press the bubble to open this app.\n"
                 + "• Drag the bubble to move it.\n\n"
                 + "Speed changes apply from the next paragraph.");
