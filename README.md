@@ -2,15 +2,18 @@
 
 A tiny Android app that reads text aloud from any app, at a speed you set.
 
-Tap the floating paperclip bubble (it turns orange), then tap any paragraph on screen: ClipSpeak reads that whole paragraph aloud and stops. Built for listening to long Claude answers, and works in Brave, Chrome and other apps too.
+Tap the floating paperclip bubble (it turns orange), then press any paragraph on screen: it lights up in highlighter yellow, so you see exactly what will be read. Slide your finger to light up more paragraphs, lift it, and ClipSpeak reads the lit text aloud and stops. Built for listening to long Claude answers, and works in Brave, Chrome and other apps too.
 
 ## Usage
 
 | Action | What happens |
 |---|---|
-| Tap the bubble (blue) | Tap-to-read mode: bubble turns orange, screen gets a faint tint |
-| Then tap any paragraph | That paragraph is read aloud (bubble green), then it stops |
-| Tap the bubble while orange | Cancel tap-to-read |
+| Tap the bubble (blue) | Ready to read: bubble turns orange, screen gets a faint tint |
+| Then press a paragraph | It lights up: this is what will be read |
+| Slide your finger, still pressing | Every paragraph from the first to the one under your finger lights up (a tick for each) |
+| Lift your finger | The lit text is read aloud (bubble green), then it stops |
+| Just tap a paragraph | Same as press and lift: that one paragraph flashes and is read |
+| Tap the bubble while orange | Cancel |
 | Tap the bubble while green | Stop reading |
 | Long-press the bubble | Open the ClipSpeak app |
 | "Read what I copied" in the app | Read the clipboard aloud |
@@ -44,18 +47,20 @@ ClipSpeak's reader is an accessibility service: it is the only way Android lets 
 ## Privacy and security
 
 - **No internet:** ClipSpeak requests zero permissions, so Android gives it no network access. Check with `aapt2 dump permissions out/ClipSpeak.apk` (prints only the package name).
-- **Reads only on your tap:** the screen is read only after you tap the bubble and then a paragraph; accessibility events are ignored.
+- **Reads only on your tap:** the screen is read only after you tap the bubble (when it turns orange, and once more when your finger goes down), to know where the paragraphs are. That copy is dropped as soon as the bubble leaves orange. Accessibility events are ignored.
 - **No other app can drive it:** only Android can connect to the service (`BIND_ACCESSIBILITY_SERVICE`), and the clipboard activity is not exported.
-- **Nothing logged:** logcat shows only the paragraph length and timing, never the text.
+- **Nothing logged:** logcat shows only paragraph counts, lengths and timing, never the text.
 - **Updates must be signed with your key:** see Build. A tampered APK signed with another key cannot install over yours.
 - **The voice engine is the one way out:** every paragraph is handed to the phone's default TTS engine. If that engine has internet permission, block its network access (Settings -> Apps -> engine -> Mobile data / allowed networks) once its voices are downloaded.
 
-## How a tap becomes a paragraph
+## How a press becomes a highlight
 
-`ReadService.ParagraphFinder` finds the app window under the tap, then the smallest text node at that point.
+`ReadService.ScreenText` reads the screen on a background thread: it copies the accessibility tree of every app window once, then turns the copy into a list of paragraphs, each with its text and its rectangle, in reading order. The read runs when the bubble turns orange, so the first press lights up at once, and again when the finger goes down, in case the screen changed. A quick tap waits for that second read.
 
-- **Native apps (Claude):** each paragraph is its own text node, read as is. If a node holds several lines (a bullet list), the character under the finger is located (`EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY`) and only its line is kept: every hard line break starts a new paragraph or bullet.
-- **Web pages (Brave/Chrome):** a paragraph is split into pieces at every link. When the tapped piece shares a line with its siblings, ClipSpeak climbs to the container and joins all its pieces. Inside a WebView, container bounds are unreliable, so every node is visited (capped at 6000).
+- **Pressing and sliding:** the paragraph under the finger is the smallest rectangle holding the point (or the nearest within 24dp). The pick runs from the paragraph the finger went down on to the one it is on now, in reading order. Buttons and pictures that only carry a description are skipped in between. `HighlightView` paints the picked rectangles as one mark.
+- **Native apps (Claude):** each paragraph is its own text node. If a node holds several lines (a bullet list), the position of every character is asked for (`EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY`) and each hard line break starts a new paragraph or bullet. Labels placed side by side on a line (a row of buttons) are joined.
+- **Web pages (Brave/Chrome):** a paragraph is split into pieces at every link, and neighbouring blocks can overlap by a few pixels. Chromium tells each node's CSS display and its unclipped top and bottom in the node extras: neighbouring pieces are joined into one paragraph until a block (`block`, `list-item`, `table-row`, ...) starts, provided two of them sit on one line. Inside a WebView container bounds are unreliable, so no subtree is skipped.
+- A read stops after 20000 nodes or 1.5 s and keeps what it has (logged as `cut short`).
 - The service subscribes to all accessibility event types (`res/xml/read_service.xml`, `typeAllMask`): Chromium only builds the page tree for services that do. Events are ignored.
 
 ## Download
@@ -79,15 +84,23 @@ Set `ANDROID_HOME` and `JAVA_HOME` if your SDK/JDK live elsewhere.
 
 ```bash
 adb logcat -c
-# tap the bubble, then a paragraph, on the phone
+# tap the bubble, then press a paragraph and slide over the next one, on the phone
 adb logcat -d -s ClipSpeak
 ```
 
-Expected: `armed`, `search: visited=N best=android.widget.TextView`, `tap X,Y -> paragraph of N chars in M ms`, and after speaking `onDone ...:last`.
+Expected: `armed`, `screen: N paragraphs, M nodes in T ms` (twice: when armed and when the finger goes down), `lift X,Y -> 2 paragraphs, C chars`, one `onDone` per paragraph and `onDone ...:last` after the final one. While the finger is down, the picked paragraphs are covered by a yellow mark with an orange edge.
+
+The same over adb, with the screen on and unlocked (coordinates for a 1080x2400 screen with the bubble at its default place):
+
+```bash
+adb shell input tap 956 582                    # the bubble
+adb shell input swipe 300 700 300 1200 3000    # press, slide for 3 s, lift
+adb exec-out screencap -p > mid.png            # run during the slide to see the mark
+```
 
 ## Layout
 
-- `java/com/clipspeak/ReadService.java` - accessibility service: bubble, tap catcher, TTS, paragraph finder
+- `java/com/clipspeak/ReadService.java` - accessibility service: bubble, press-and-slide sheet with the highlight (`HighlightView`), TTS, screen reader (`ScreenText`)
 - `java/com/clipspeak/MascotView.java` - the bubble: paperclip mascot drawn in code, or the user's picture; animates per state
 - `java/com/clipspeak/ClipTile.java` - Quick Settings tile: show/hide the paperclip
 - `res/drawable/ic_tile.xml` - the tile's paperclip icon
