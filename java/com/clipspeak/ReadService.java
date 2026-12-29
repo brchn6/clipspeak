@@ -1,8 +1,11 @@
 package com.clipspeak;
 
 import android.accessibilityservice.AccessibilityService;
+import android.app.KeyguardManager;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
@@ -11,6 +14,9 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -45,7 +51,10 @@ import java.util.Locale;
  * Bubble tap:        arm (bubble turns orange). Press a paragraph: it lights
  *                    up, showing what will be read. Slide the finger to take
  *                    in more paragraphs. Lift: the lit text is read, then it stops.
+ *                    Slide back onto the bubble and lift to cancel.
  *                    Tap the bubble while armed to cancel, while speaking to stop.
+ * While reading:     the paragraph being spoken stays lit, and music is turned down.
+ * Lock screen:       the bubble is never shown there.
  * Bubble long-press: open the ClipSpeak app.
  */
 public class ReadService extends AccessibilityService {
@@ -78,8 +87,8 @@ public class ReadService extends AccessibilityService {
     /** Full-screen sheet shown while armed: catches the finger, paints the pick. */
     private HighlightView catcher;
     private WindowManager.LayoutParams catcherParams;
-    /** The last pick, left on screen for a moment after the finger lifts. */
-    private HighlightView flash;
+    /** The mark left on screen while reading: the paragraph being spoken. Takes no touches. */
+    private HighlightView mark;
 
     /** Reads the screen off the main thread, so the highlight never stutters. */
     private HandlerThread workerThread;
@@ -95,6 +104,22 @@ public class ReadService extends AccessibilityService {
     private int pressX, pressY, fingerX, fingerY;
     private ScreenText.Win pickWin;
     private int anchor = -1, current = -1;
+    /** The finger slid back onto the bubble: lifting now cancels. */
+    private boolean overBubble;
+
+    /** What is being read aloud now, or null. */
+    private Session session;
+    private int lastSession;
+
+    /** The screen is off or locked: nothing of ours may show. */
+    private boolean locked;
+    private final BroadcastReceiver screenState = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context c, Intent i) {
+            // The keyguard can come seconds after the screen goes off, so off counts as locked.
+            syncLock(Intent.ACTION_SCREEN_OFF.equals(i.getAction()));
+        }
+    };
 
     /** Drag-to-close target shown at the bottom while the bubble is dragged. */
     private CloseTarget closeTarget;
@@ -123,21 +148,24 @@ public class ReadService extends AccessibilityService {
                 int r = tts.setLanguage(Locale.getDefault());
                 ttsReady = r != TextToSpeech.LANG_MISSING_DATA
                         && r != TextToSpeech.LANG_NOT_SUPPORTED;
+                tts.setAudioAttributes(VOICE);
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                    @Override public void onStart(String id) { main.post(() -> setSpeaking(true)); }
-                    @Override public void onDone(String id) {
-                        Log.d(TAG, "onDone " + id);
-                        if (id.endsWith(":last")) main.post(() -> setSpeaking(false));
-                    }
-                    @Override public void onError(String id) { main.post(() -> setSpeaking(false)); }
+                    @Override public void onStart(String id) { main.post(() -> chunkStarted(id)); }
+                    @Override public void onDone(String id) { main.post(() -> chunkEnded(id, "done")); }
+                    @Override public void onError(String id) { main.post(() -> chunkEnded(id, "error")); }
                     @Override public void onStop(String id, boolean interrupted) {
-                        main.post(() -> setSpeaking(false));
+                        main.post(() -> chunkStopped(id));
                     }
                 });
             }
             Log.d(TAG, "TTS init status=" + status + " ready=" + ttsReady);
         });
+        IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+        f.addAction(Intent.ACTION_SCREEN_ON);
+        f.addAction(Intent.ACTION_USER_PRESENT);
+        registerReceiver(screenState, f);         // only Android itself can send these
         showBubble();
+        syncLock(false);
         ClipTile.refresh(this);
         Log.d(TAG, "service connected");
     }
@@ -149,16 +177,18 @@ public class ReadService extends AccessibilityService {
 
     @Override
     public void onInterrupt() {
-        if (tts != null) tts.stop();
+        stopSpeaking();
     }
 
     @Override
     public void onDestroy() {
+        try { unregisterReceiver(screenState); } catch (Exception ignored) { }
+        main.removeCallbacks(longPress);
+        stopSpeaking();
         disarm();
-        if (bubbleAttached) {
-            try { wm.removeView(bubble); } catch (Exception ignored) { }
-            bubbleAttached = false;
-        }
+        removeMark();
+        hideCloseTarget();
+        detachBubble();
         bubble = null;
         instance = null;
         ClipTile.refresh(this);
@@ -190,6 +220,7 @@ public class ReadService extends AccessibilityService {
         bubbleParams.y = dp(140);
 
         bubble.setOnTouchListener((v, ev) -> {
+            if (!bubbleAttached) return true;     // the phone locked under the finger
             switch (ev.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     dragged = false;
@@ -229,7 +260,6 @@ public class ReadService extends AccessibilityService {
             }
             return false;
         });
-        if (!isHidden()) attachBubble();
     }
 
     // ------------------------------------------------------------- hide / show
@@ -245,19 +275,41 @@ public class ReadService extends AccessibilityService {
     }
 
     private void attachBubble() {
-        if (bubbleAttached || bubble == null) return;
+        if (bubbleAttached || bubble == null || locked || isHidden()) return;
         wm.addView(bubble, bubbleParams);
         bubbleAttached = true;
+    }
+
+    private void detachBubble() {
+        if (!bubbleAttached) return;
+        try { wm.removeView(bubble); } catch (Exception ignored) { }
+        bubbleAttached = false;
+    }
+
+    /**
+     * Keep everything of ours off the lock screen. What is being read goes on:
+     * the screen also turns off by itself during a long read.
+     */
+    private void syncLock(boolean screenOff) {
+        boolean now = screenOff || getSystemService(KeyguardManager.class).isKeyguardLocked();
+        if (now != locked) Log.d(TAG, now ? "locked: bubble away" : "unlocked");
+        locked = now;
+        if (locked) {
+            main.removeCallbacks(longPress);
+            disarm();
+            removeMark();
+            hideCloseTarget();
+            detachBubble();
+        } else {
+            attachBubble();
+        }
     }
 
     /** Put the paperclip away. The reader stays enabled, idle, reading nothing. */
     void hideBubble() {
         stopSpeaking();
         disarm();
-        if (bubbleAttached) {
-            try { wm.removeView(bubble); } catch (Exception ignored) { }
-            bubbleAttached = false;
-        }
+        detachBubble();
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PREF_HIDDEN, true).apply();
         Toast.makeText(this, "Paperclip hidden. Bring it back from the ClipSpeak tile "
                 + "(swipe down from the top) or the app.", Toast.LENGTH_LONG).show();
@@ -370,7 +422,7 @@ public class ReadService extends AccessibilityService {
     /** Show the bubble's state: waiting, ready to read, or reading. */
     private void updateBubble() {
         if (bubble == null) return;
-        bubble.setState(armed ? MascotView.ARMED : speaking ? MascotView.SPEAKING : MascotView.IDLE);
+        bubble.setState(armed && overBubble ? MascotView.CANCEL : armed ? MascotView.ARMED : speaking ? MascotView.SPEAKING : MascotView.IDLE);
     }
 
     private void setSpeaking(boolean s) {
@@ -392,16 +444,11 @@ public class ReadService extends AccessibilityService {
     /** Lay a see-through sheet over everything for one press. */
     private void arm() {
         if (armed) return;
-        removeFlash();
+        syncLock(false);
+        if (locked || !bubbleAttached) return;    // never read the lock screen
+        removeMark();
         catcher = new HighlightView(this);
-        catcherParams = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.TRANSLUCENT);
+        catcherParams = sheetParams();
         final HighlightView sheet = catcher;
         sheet.setOnTouchListener((v, ev) -> {
             if (armed && sheet == catcher) onSheetTouch(ev);
@@ -418,30 +465,40 @@ public class ReadService extends AccessibilityService {
         Log.d(TAG, "armed");
     }
 
+    /** A window over the whole screen. */
+    private static WindowManager.LayoutParams sheetParams() {
+        return new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+    }
+
     private void disarm() {
         endArmed(false);
     }
 
-    /** Leave armed mode. With keepPick, the highlight stays a moment, then fades. */
+    /** Leave armed mode. With keepPick, the sheet stays as the mark shown while reading. */
     private void endArmed(boolean keepPick) {
         wantSeq++;                 // a screen read still running is no longer wanted
         reading = false;
         snap = null;
         pickWin = null;
         anchor = current = -1;
-        pressed = lifted = false;
-        removeFlash();
+        pressed = lifted = overBubble = false;
         if (catcher != null) {
             final HighlightView v = catcher;
             catcher = null;
             if (keepPick) {
                 // Hand the screen back at once: the sheet stops taking touches.
-                flash = v;
+                removeMark();
+                mark = v;
                 v.setTint(false);
                 catcherParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
                 try { wm.updateViewLayout(v, catcherParams); } catch (Exception ignored) { }
-                v.animate().alpha(0f).setStartDelay(450).setDuration(350)
-                        .withEndAction(() -> { if (flash == v) removeFlash(); });
             } else {
                 try { wm.removeView(v); } catch (Exception ignored) { }
             }
@@ -450,12 +507,46 @@ public class ReadService extends AccessibilityService {
         updateBubble();
     }
 
-    private void removeFlash() {
-        if (flash == null) return;
-        HighlightView v = flash;
-        flash = null;
-        v.animate().cancel();
+    private void removeMark() {
+        if (mark == null) return;
+        HighlightView v = mark;
+        mark = null;
         try { wm.removeView(v); } catch (Exception ignored) { }
+    }
+
+    /** The reading is over: let the mark fade away. */
+    private void fadeMark() {
+        if (mark == null) return;
+        final HighlightView v = mark;
+        v.animate().alpha(0f).setDuration(350).withEndAction(() -> { if (mark == v) removeMark(); });
+    }
+
+    /** Is this point on the bubble? */
+    private boolean onBubble(int x, int y) {
+        if (!bubbleAttached) return false;
+        bubble.getLocationOnScreen(loc);
+        return x >= loc[0] && x < loc[0] + bubble.getWidth()
+                && y >= loc[1] && y < loc[1] + bubble.getHeight();
+    }
+
+    /** Follow the finger. On the bubble nothing is lit; off it again, the pick comes back. */
+    private void moveTo(int x, int y) {
+        fingerX = x;
+        fingerY = y;
+        boolean over = onBubble(x, y);
+        if (over == overBubble) {
+            pick(true);
+            return;
+        }
+        overBubble = over;
+        updateBubble();
+        if (over) {
+            catcher.setRects(Collections.<Rect>emptyList());
+            catcher.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        } else {
+            pick(true);
+            paintPick();
+        }
     }
 
     private void onSheetTouch(MotionEvent ev) {
@@ -464,7 +555,7 @@ public class ReadService extends AccessibilityService {
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 pressed = true;
-                lifted = false;
+                lifted = overBubble = false;
                 pressX = fingerX = x;
                 pressY = fingerY = y;
                 pickWin = null;
@@ -474,20 +565,22 @@ public class ReadService extends AccessibilityService {
                 break;
             case MotionEvent.ACTION_MOVE:
                 if (!pressed) break;
-                fingerX = x;
-                fingerY = y;
-                pick(true);
+                moveTo(x, y);
                 break;
             case MotionEvent.ACTION_UP:
                 if (!pressed) break;
-                fingerX = x;
-                fingerY = y;
-                pick(true);
+                moveTo(x, y);
+                if (overBubble) {
+                    Log.d(TAG, "slid back to the bubble: cancelled");
+                    disarm();
+                    break;
+                }
                 lifted = true;
                 if (!reading) readPick();         // else: as soon as the fresh read arrives
                 break;
             case MotionEvent.ACTION_CANCEL:
-                pressed = lifted = false;
+                pressed = lifted = overBubble = false;
+                updateBubble();
                 pickWin = null;
                 anchor = current = -1;
                 if (catcher != null) catcher.setRects(Collections.<Rect>emptyList());
@@ -534,7 +627,7 @@ public class ReadService extends AccessibilityService {
      * went down on to the one it is on now. Repaints when the pick changes.
      */
     private void pick(boolean tick) {
-        if (snap == null || !pressed || catcher == null) return;
+        if (snap == null || !pressed || catcher == null || overBubble) return;
         if (pickWin == null) pickWin = snap.winAt(pressX, pressY);
         if (pickWin == null) return;
         int slop = dp(24);
@@ -545,10 +638,14 @@ public class ReadService extends AccessibilityService {
         if (a == anchor && c == current) return;
         anchor = a;
         current = c;
+        paintPick();
+        if (tick) catcher.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+    }
+
+    private void paintPick() {
         ArrayList<Rect> rects = new ArrayList<>();
         for (ScreenText.Block b : picked()) rects.add(b.rect);
         catcher.setRects(rects);
-        if (tick) catcher.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
     }
 
     private List<ScreenText.Block> picked() {
@@ -581,7 +678,7 @@ public class ReadService extends AccessibilityService {
             Toast.makeText(this, "No text under your finger", Toast.LENGTH_SHORT).show();
         } else {
             endArmed(true);
-            speak(texts);
+            speak(texts, blocks);
         }
     }
 
@@ -596,6 +693,7 @@ public class ReadService extends AccessibilityService {
         private final int[] origin = new int[2];
         private final float padX, padY, radius;
         private boolean tint = true;
+        private List<Rect> shown = Collections.emptyList();
 
         HighlightView(Context c) {
             super(c);
@@ -611,6 +709,8 @@ public class ReadService extends AccessibilityService {
 
         /** Screen rectangles of the picked paragraphs. Touching ones run together into one mark. */
         void setRects(List<Rect> rects) {
+            if (rects.equals(shown)) return;
+            shown = new ArrayList<>(rects);
             mark.rewind();
             for (Rect r : rects) {
                 box.set(r.left - padX, r.top - padY, r.right + padX, r.bottom + padY);
@@ -643,31 +743,200 @@ public class ReadService extends AccessibilityService {
         return c.getSharedPreferences(PREFS, MODE_PRIVATE).getFloat(PREF_RATE, DEFAULT_RATE);
     }
 
-    void speak(String text) {
-        speak(Collections.singletonList(text));
+    private static final AudioAttributes VOICE = new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build();
+
+    /**
+     * Asks Android to turn other sound down (not off) for as long as we read.
+     * Not marked as speech: on a Samsung A73 (Android 16) such a request is
+     * granted, but the music app is never told to turn down.
+     */
+    private final AudioFocusRequest quiet =
+            new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA).build())
+                    .setOnAudioFocusChangeListener(this::onFocusChange, main)
+                    .build();
+
+    private void onFocusChange(int change) {
+        Log.d(TAG, "audio focus change " + change);
+        // A call, a voice note or a new song takes over: stop. A notification beep (CAN_DUCK) does not.
+        if (change == AudioManager.AUDIOFOCUS_LOSS
+                || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) stopSpeaking();
     }
 
-    /** Read paragraphs one after the other, each as its own utterance. */
-    void speak(List<String> paragraphs) {
+    /** One reading, from the first word to the last. */
+    private static final class Session {
+        final int id;
+        /** The pieces handed to the voice, and the paragraph each one belongs to. */
+        final List<String> chunks = new ArrayList<>();
+        final List<Integer> blockOf = new ArrayList<>();
+        /** The paragraphs on screen; null when the text did not come from the screen. */
+        final List<ScreenText.Block> blocks;
+        /** The paragraph being spoken, or -1 before the first word. */
+        int lit = -1;
+        boolean tracking;
+        long lastAlive = SystemClock.uptimeMillis();
+
+        Session(int id, List<ScreenText.Block> blocks) {
+            this.id = id;
+            this.blocks = blocks;
+        }
+    }
+
+    void speak(String text) {
+        speak(Collections.singletonList(text), null);
+    }
+
+    /**
+     * Read paragraphs one after the other, each as its own utterance. With
+     * blocks (one per paragraph), the one being spoken stays lit on screen.
+     */
+    private void speak(List<String> paragraphs, List<ScreenText.Block> blocks) {
+        stopSpeaking();
         if (tts == null || !ttsReady) {
             Toast.makeText(this, "Voice engine is still loading, try again", Toast.LENGTH_SHORT).show();
             return;
         }
         int max = Math.max(500, TextToSpeech.getMaxSpeechInputLength() - 100);
-        List<String> chunks = new ArrayList<>();
-        for (String p : paragraphs) chunks.addAll(chunk(p, max));
-        if (chunks.isEmpty()) return;
+        Session s = new Session(++lastSession, blocks);
+        for (int i = 0; i < paragraphs.size(); i++) {
+            for (String c : chunk(paragraphs.get(i), max)) {
+                s.chunks.add(c);
+                s.blockOf.add(i);
+            }
+        }
+        if (s.chunks.isEmpty()) {
+            fadeMark();
+            return;
+        }
+        if (mark != null) {                       // stopSpeaking() began fading it: keep it
+            mark.animate().cancel();
+            mark.setAlpha(1f);
+        }
+        session = s;
+        int got = getSystemService(AudioManager.class).requestAudioFocus(quiet);
+        Log.d(TAG, "audio focus " + (got == AudioManager.AUDIOFOCUS_REQUEST_GRANTED ? "granted" : "refused"));
         tts.setSpeechRate(savedRate(this));
-        for (int i = 0; i < chunks.size(); i++) {
-            String id = "cs" + System.nanoTime() + (i == chunks.size() - 1 ? ":last" : "");
-            tts.speak(chunks.get(i), i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, null, id);
+        for (int i = 0; i < s.chunks.size(); i++) {
+            int r = tts.speak(s.chunks.get(i), i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD,
+                    null, "cs:" + s.id + ":" + i);
+            if (r != TextToSpeech.SUCCESS) {
+                Log.w(TAG, "the voice engine refused the text");
+                stopSpeaking();
+                return;
+            }
         }
         setSpeaking(true);
+        main.postDelayed(tick, TICK_MS);
     }
 
     void stopSpeaking() {
         if (tts != null) tts.stop();
+        finishReading();
+    }
+
+    /** Every reading ends here, however it ends: the music comes back up, the mark goes. */
+    private void finishReading() {
+        main.removeCallbacks(tick);
+        if (session != null) {
+            session = null;
+            getSystemService(AudioManager.class).abandonAudioFocusRequest(quiet);
+            Log.d(TAG, "reading over");
+        }
         setSpeaking(false);
+        fadeMark();
+    }
+
+    /** The chunk number in an utterance id, or -1 when it belongs to an earlier reading. */
+    private int chunkOf(String id) {
+        String[] p = id.split(":");
+        return session != null && p.length == 3 && p[1].equals(String.valueOf(session.id))
+                ? Integer.parseInt(p[2]) : -1;
+    }
+
+    private void chunkStarted(String id) {
+        int i = chunkOf(id);
+        if (i < 0) return;
+        setSpeaking(true);
+        session.lit = session.blockOf.get(i);
+        track();
+    }
+
+    private void chunkEnded(String id, String how) {
+        int i = chunkOf(id);
+        if (i < 0) return;
+        boolean last = i == session.chunks.size() - 1;
+        Log.d(TAG, "chunk " + (i + 1) + "/" + session.chunks.size() + " " + how);
+        if (last) finishReading();
+    }
+
+    private void chunkStopped(String id) {
+        if (chunkOf(id) >= 0) finishReading();
+    }
+
+    private static final long TICK_MS = 200;
+    private static final long SILENT_MS = 5000;
+
+    /** While reading: keep the mark on its paragraph, and notice a voice engine that died. */
+    private final Runnable tick = new Runnable() {
+        @Override
+        public void run() {
+            Session s = session;
+            if (s == null || tts == null) return;
+            long now = SystemClock.uptimeMillis();
+            if (now - s.lastAlive > 1000) {
+                if (tts.isSpeaking()) {
+                    s.lastAlive = now;
+                } else if (now - s.lastAlive > SILENT_MS) {
+                    Log.w(TAG, "the voice engine went silent");
+                    stopSpeaking();               // or the music would stay turned down
+                    return;
+                }
+            }
+            track();
+            main.postDelayed(this, TICK_MS);
+        }
+    };
+
+    /**
+     * Find where the paragraph being spoken is now (the page may have been
+     * scrolled) and light it. Only that paragraph's own nodes are asked again,
+     * never the rest of the screen.
+     */
+    private void track() {
+        final Session s = session;
+        if (s == null || s.blocks == null || s.lit < 0 || s.tracking || locked || armed) return;
+        s.tracking = true;
+        final int lit = s.lit;
+        worker.post(() -> {
+            Rect at = null;
+            try {
+                at = s.blocks.get(lit).locate(this);
+            } catch (Exception e) {
+                Log.w(TAG, "lost the paragraph", e);
+            }
+            final Rect r = at;
+            main.post(() -> {
+                s.tracking = false;
+                if (s != session || locked || armed) return;
+                if (lit != s.lit) {               // the voice moved on meanwhile
+                    track();
+                    return;
+                }
+                if (mark == null) {
+                    if (r == null) return;
+                    mark = new HighlightView(this);
+                    mark.setTint(false);
+                    WindowManager.LayoutParams p = sheetParams();
+                    p.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                    wm.addView(mark, p);
+                }
+                mark.setRects(r == null ? Collections.<Rect>emptyList() : Collections.singletonList(r));
+            });
+        });
     }
 
     /** Split long text at sentence ends so each piece fits the TTS input limit. */
@@ -732,10 +1001,63 @@ public class ReadService extends AccessibilityService {
             /** A button's or picture's description, not written text. */
             final boolean label;
 
-            Block(String text, Rect rect, boolean label) {
+            /** The text nodes it came from, with the text each held, to find it again after a scroll. */
+            final List<Node> parts;
+            /** For one line of a longer text: its characters. Otherwise -1. */
+            final int from, to;
+
+            Block(String text, Rect rect, boolean label, List<Node> parts, int from, int to) {
                 this.text = text;
                 this.rect = rect;
                 this.label = label;
+                this.parts = parts;
+                this.from = from;
+                this.to = to;
+            }
+
+            /** Where the paragraph is on screen now. Null when it is out of view, covered or gone. */
+            Rect locate(ReadService svc) {
+                Rect all = new Rect(), r = new Rect(), bounds = new Rect();
+                List<AccessibilityWindowInfo> windows = svc.getWindows();
+                int winId = parts.get(0).live.getWindowId();
+                boolean found = false;
+                for (AccessibilityWindowInfo w : windows) {
+                    if (w.getId() != winId) continue;
+                    w.getBoundsInScreen(bounds);
+                    found = true;
+                }
+                if (!found) return null;
+                for (Node n : parts) {
+                    AccessibilityNodeInfo i = n.live;
+                    if (!i.refresh()) continue;
+                    // Lists reuse their rows: the node may hold other text by now.
+                    if (!textOf(i).startsWith(n.text)) continue;
+                    if (!n.web && !i.isVisibleToUser()) continue;
+                    i.getBoundsInScreen(r);
+                    if (from >= 0 && !lineBox(i, n.text.length(), r)) continue;
+                    if (r.intersect(bounds)) all.union(r);
+                }
+                if (all.height() < svc.dp(4)) return null;
+                // Another app, a dialog or the notification shade may be on top of it.
+                for (AccessibilityWindowInfo w : windows) {        // top-most first
+                    if (w.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue;
+                    w.getBoundsInScreen(r);
+                    if (r.contains(all.centerX(), all.centerY())) return w.getId() == winId ? all : null;
+                }
+                return null;
+            }
+
+            /** Narrow a text view's box to this line. False when the line is out of view. */
+            private boolean lineBox(AccessibilityNodeInfo i, int len, Rect r) {
+                List<String> avail = i.getAvailableExtraData();
+                if (avail == null || !avail.contains(CHAR_BOXES)) {
+                    int top = r.top, h = r.height();
+                    r.top = top + (int) ((long) h * from / len);
+                    r.bottom = top + (int) ((long) h * to / len);
+                    return true;
+                }
+                RectF[] boxes = charBoxes(i, from, to);
+                return boxes != null && fitLines(boxes, 0, boxes.length, r);
             }
         }
 
@@ -799,6 +1121,8 @@ public class ReadService extends AccessibilityService {
             ArrayList<Node> kids;
             /** The live node, kept only where character positions will be asked for. */
             AccessibilityNodeInfo info;
+            /** The live node of a text piece, to ask later where it went. */
+            AccessibilityNodeInfo live;
             String text = "";
             /** The text is a content description or a picture's name, not written text. */
             boolean label;
@@ -916,6 +1240,7 @@ public class ReadService extends AccessibilityService {
                 n.kids.add(k);
             }
             if (n.kids == null && !ownText) return null;
+            if (n.kids == null) n.live = info;
             // Lines inside one text view are told apart by character positions.
             if (n.kids == null && n.text.indexOf('\n') >= 0) n.info = info;
             return n;
@@ -934,12 +1259,13 @@ public class ReadService extends AccessibilityService {
                 StringBuilder sb = new StringBuilder();
                 Rect all = new Rect();
                 joinedLabel = true;
-                for (Node part : para) join(part, sb, all);
-                add(win, clean(sb.toString()), all, joinedLabel);
+                ArrayList<Node> parts = new ArrayList<>();
+                for (Node part : para) join(part, sb, all, parts);
+                add(win, clean(sb.toString()), all, joinedLabel, parts, -1, -1);
             } else if (n.visible) {
                 n.used = true;
                 if (n.info != null) addLines(n, win);
-                else add(win, clean(n.text), n.r, n.label);
+                else add(win, clean(n.text), n.r, n.label, Collections.singletonList(n), -1, -1);
             }
         }
 
@@ -1003,9 +1329,9 @@ public class ReadService extends AccessibilityService {
         }
 
         /** Text of the innermost text pieces under a node, in reading order, and the box around them. */
-        private void join(Node n, StringBuilder sb, Rect all) {
+        private void join(Node n, StringBuilder sb, Rect all, List<Node> parts) {
             if (n.kids != null) {
-                for (Node k : n.kids) join(k, sb, all);
+                for (Node k : n.kids) join(k, sb, all, parts);
                 return;
             }
             if (n.used) return;
@@ -1018,6 +1344,7 @@ public class ReadService extends AccessibilityService {
                 sb.append(' ');
             }
             sb.append(t);
+            parts.add(n);
             if (!n.label) joinedLabel = false;
             if (n.visible) all.union(n.r);
         }
@@ -1029,65 +1356,78 @@ public class ReadService extends AccessibilityService {
         private void addLines(Node n, Win win) {
             String text = n.text;
             int len = text.length();
-            RectF[] boxes = charBoxes(n.info, len);
+            RectF[] boxes = charBoxes(n.info, 0, len);
             if (boxes == null) Log.d(TAG, "line positions estimated");
             for (int start = 0, end; start < len; start = end + 1) {
                 end = text.indexOf('\n', start);
                 if (end < 0) end = len;
                 String line = clean(text.substring(start, end));
                 if (line.isEmpty()) continue;
-                int top, bottom;
+                Rect r = new Rect(n.r);
                 if (boxes != null) {
-                    float t = Float.MAX_VALUE, b = -Float.MAX_VALUE;
-                    for (int i = start; i < end; i++) {
-                        if (boxes[i] == null) continue;
-                        t = Math.min(t, boxes[i].top);
-                        b = Math.max(b, boxes[i].bottom);
-                    }
-                    if (t >= b) continue;                 // this line is scrolled out of view
-                    top = (int) Math.floor(t);
-                    bottom = (int) Math.ceil(b);
+                    if (!fitLines(boxes, start, end, r)) continue;    // scrolled out of view
                 } else {
                     // No per-character positions: share the box out by text length.
-                    top = n.r.top + (int) ((long) n.r.height() * start / len);
-                    bottom = n.r.top + (int) ((long) n.r.height() * end / len);
+                    r.top = n.r.top + (int) ((long) n.r.height() * start / len);
+                    r.bottom = n.r.top + (int) ((long) n.r.height() * end / len);
                 }
-                add(win, line, new Rect(n.r.left, Math.max(top, n.r.top),
-                        n.r.right, Math.min(bottom, n.r.bottom)), n.label);
+                add(win, line, r, n.label, Collections.singletonList(n), start, end);
             }
         }
 
-        private static void add(Win win, String text, Rect r, boolean label) {
-            if (text.isEmpty() || r.isEmpty()) return;
-            Rect shown = new Rect(r);
-            if (!shown.intersect(win.bounds)) return;
-            win.blocks.add(new Block(text, shown, label));
+        /** Shrink a box, top and bottom, to the characters from start to end. False when none is drawn. */
+        private static boolean fitLines(RectF[] boxes, int start, int end, Rect r) {
+            float t = Float.MAX_VALUE, b = -Float.MAX_VALUE;
+            for (int i = start; i < end; i++) {
+                if (boxes[i] == null) continue;
+                t = Math.min(t, boxes[i].top);
+                b = Math.max(b, boxes[i].bottom);
+            }
+            if (t >= b) return false;
+            r.top = Math.max(r.top, (int) Math.floor(t));
+            r.bottom = Math.min(r.bottom, (int) Math.ceil(b));
+            return r.top < r.bottom;
         }
 
-        /** Where each character is drawn, as the app reports it. Null when it does not say. */
-        private static RectF[] charBoxes(AccessibilityNodeInfo n, int len) {
-            String key = AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY;
+        private static void add(Win win, String text, Rect r, boolean label, List<Node> parts, int from, int to) {
+            if (text.isEmpty() || r.isEmpty() || parts.isEmpty()) return;
+            Rect shown = new Rect(r);
+            if (!shown.intersect(win.bounds)) return;
+            win.blocks.add(new Block(text, shown, label, parts, from, to));
+        }
+
+        private static final String CHAR_BOXES = AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY;
+
+        /** Where the characters from start to end are drawn, as the app reports it. Null when it does not say. */
+        private static RectF[] charBoxes(AccessibilityNodeInfo n, int start, int end) {
             List<String> avail = n.getAvailableExtraData();
-            if (avail == null || !avail.contains(key) || len > 20000) return null;
-            RectF[] out = new RectF[len];
+            if (avail == null || !avail.contains(CHAR_BOXES) || end - start > 20000) return null;
+            RectF[] out = new RectF[end - start];
             boolean any = false;
             final int step = 500;
-            for (int from = 0; from < len; from += step) {
+            for (int from = start; from < end; from += step) {
                 Bundle args = new Bundle();
                 args.putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX, from);
                 args.putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH,
-                        Math.min(step, len - from));
-                if (!n.refreshWithExtraData(key, args)) return null;
-                Parcelable[] boxes = n.getExtras().getParcelableArray(key);
+                        Math.min(step, end - from));
+                if (!n.refreshWithExtraData(CHAR_BOXES, args)) return null;
+                Parcelable[] boxes = n.getExtras().getParcelableArray(CHAR_BOXES);
                 if (boxes == null) return null;
-                for (int i = 0; i < boxes.length && from + i < len; i++) {
+                for (int i = 0; i < boxes.length && from + i < end; i++) {
                     if (boxes[i] instanceof RectF && !((RectF) boxes[i]).isEmpty()) {
-                        out[from + i] = (RectF) boxes[i];
+                        out[from - start + i] = (RectF) boxes[i];
                         any = true;
                     }
                 }
             }
             return any ? out : null;
+        }
+
+        /** A node's text, or else its description. */
+        private static String textOf(AccessibilityNodeInfo i) {
+            CharSequence t = i.getText();
+            if (t == null || t.length() == 0) t = i.getContentDescription();
+            return t == null ? "" : t.toString();
         }
 
         /** Drop markdown symbols the voice would otherwise read out. */

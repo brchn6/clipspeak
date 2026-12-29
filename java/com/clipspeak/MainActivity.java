@@ -172,6 +172,8 @@ public class MainActivity extends Activity {
                 + "• Press a paragraph on screen: it lights up, showing what will be read.\n"
                 + "• Slide your finger to light up more paragraphs.\n"
                 + "• Lift your finger: the lit text is read aloud, then it stops.\n"
+                + "• Changed your mind? Slide back onto the bubble (red ✕) and lift.\n"
+                + "• The paragraph being read stays lit, and music is turned down meanwhile.\n"
                 + "• Tap the bubble while it is green to stop reading.\n"
                 + "• Long-press the bubble to open this app.\n"
                 + "• Drag the bubble to move it.\n\n"
