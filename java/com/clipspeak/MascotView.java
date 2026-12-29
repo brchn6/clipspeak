@@ -12,16 +12,16 @@ import android.view.View;
 /**
  * The floating bubble: an original paperclip character, or the user's own
  * picture in a ring. The colour shows the state: blue waiting, orange ready
- * to read, green reading.
+ * to read, green reading, red with a cross when lifting the finger cancels.
  *
  * Drawn in a 100x100 box scaled to the view. Animates only while ready or
  * reading; when waiting it redraws just for an occasional blink.
  */
 public class MascotView extends View {
 
-    static final int IDLE = 0, ARMED = 1, SPEAKING = 2;
+    static final int IDLE = 0, ARMED = 1, SPEAKING = 2, CANCEL = 3;
 
-    private static final int[] STATE_COLOR = {0xFF1E88E5, 0xFFFB8C00, 0xFF43A047};
+    private static final int[] STATE_COLOR = {0xFF1E88E5, 0xFFFB8C00, 0xFF43A047, 0xFFD32F2F};
     private static final int INK = 0xFF1E2A35;
 
     private int state = IDLE;
@@ -83,13 +83,15 @@ public class MascotView extends View {
         float s = getWidth() / 100f;
         c.save();
         c.scale(s, s);
-        if (photo != null) drawPhoto(c, t);
+        if (state == CANCEL) drawCancel(c);
+        else if (photo != null) drawPhoto(c, t);
         else drawClip(c, t);
         c.restore();
         scheduleNext(t);
     }
 
     private void scheduleNext(long t) {
+        if (state == CANCEL) return;              // a still picture
         if (state != IDLE) {
             postInvalidateOnAnimation();
             return;
@@ -153,6 +155,15 @@ public class MascotView extends View {
         c.restore();
 
         if (state == SPEAKING) drawWaves(c, t, 80);
+    }
+
+    private void drawCancel(Canvas c) {
+        disc.setColor(STATE_COLOR[CANCEL]);
+        c.drawCircle(50, 50, 48, disc);
+        line.setColor(0xFFFFFFFF);
+        line.setStrokeWidth(8f);
+        c.drawLine(33, 33, 67, 67, line);
+        c.drawLine(67, 33, 33, 67, line);
     }
 
     private void drawWaves(Canvas c, long t, float x) {

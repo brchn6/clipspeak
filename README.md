@@ -11,8 +11,11 @@ Tap the floating paperclip bubble (it turns orange), then press any paragraph on
 | Tap the bubble (blue) | Ready to read: bubble turns orange, screen gets a faint tint |
 | Then press a paragraph | It lights up: this is what will be read |
 | Slide your finger, still pressing | Every paragraph from the first to the one under your finger lights up (a tick for each) |
+| Slide back onto the bubble, then lift | Cancel: the bubble shows a red ✕ and nothing is read. Slide off it again to get the selection back |
 | Lift your finger | The lit text is read aloud (bubble green), then it stops |
-| Just tap a paragraph | Same as press and lift: that one paragraph flashes and is read |
+| While it reads | The paragraph being spoken stays lit and follows scrolling; music is turned down and comes back up at the end |
+| Lock the phone | The bubble goes away until you unlock. A reading in progress goes on |
+| Just tap a paragraph | Same as press and lift: that one paragraph lights up and is read |
 | Tap the bubble while orange | Cancel |
 | Tap the bubble while green | Stop reading |
 | Long-press the bubble | Open the ClipSpeak app |
@@ -47,7 +50,8 @@ ClipSpeak's reader is an accessibility service: it is the only way Android lets 
 ## Privacy and security
 
 - **No internet:** ClipSpeak requests zero permissions, so Android gives it no network access. Check with `aapt2 dump permissions out/ClipSpeak.apk` (prints only the package name).
-- **Reads only on your tap:** the screen is read only after you tap the bubble (when it turns orange, and once more when your finger goes down), to know where the paragraphs are. That copy is dropped as soon as the bubble leaves orange. Accessibility events are ignored.
+- **Reads only on your tap:** the screen is read only after you tap the bubble (when it turns orange, and once more when your finger goes down), to know where the paragraphs are. When the bubble leaves orange, only the paragraphs you picked are kept, until they have been read. While reading, the position of the paragraph being spoken is asked for five times a second, to keep it lit; the rest of the screen is not read. Accessibility events are ignored.
+- **Not on the lock screen:** the bubble is removed when the screen turns off and returns after unlocking, so nobody holding the locked phone can have its screen read aloud.
 - **No other app can drive it:** only Android can connect to the service (`BIND_ACCESSIBILITY_SERVICE`), and the clipboard activity is not exported.
 - **Nothing logged:** logcat shows only paragraph counts, lengths and timing, never the text.
 - **Updates must be signed with your key:** see Build. A tampered APK signed with another key cannot install over yours.
@@ -62,6 +66,14 @@ ClipSpeak's reader is an accessibility service: it is the only way Android lets 
 - **Web pages (Brave/Chrome):** a paragraph is split into pieces at every link, and neighbouring blocks can overlap by a few pixels. Chromium tells each node's CSS display and its unclipped top and bottom in the node extras: neighbouring pieces are joined into one paragraph until a block (`block`, `list-item`, `table-row`, ...) starts, provided two of them sit on one line. Inside a WebView container bounds are unreliable, so no subtree is skipped.
 - A read stops after 20000 nodes or 1.5 s and keeps what it has (logged as `cut short`).
 - The service subscribes to all accessibility event types (`res/xml/read_service.xml`, `typeAllMask`): Chromium only builds the page tree for services that do. Events are ignored.
+
+## Over music
+
+For as long as it reads, ClipSpeak holds Android's audio focus with `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`: the music app is asked to play quietly, and to come back when the reading ends or is stopped. How far it goes down is up to the music app (SoundCloud drops to a tenth); some apps, mostly podcast players, pause instead. A call or a voice note stops the reading. A new song does not: it is turned down as well. Notification beeps change nothing. No permission is needed.
+
+The focus request is deliberately not marked as speech. On a Samsung A73 with Android 16, a request with `CONTENT_TYPE_SPEECH` was granted but the music app was never told (`dumpsys audio`: `notified: false`), so the music stayed loud.
+
+Check it with music playing, before and during a reading: `adb shell dumpsys media.audio_flinger` lists each track's `L Vol` / `R Vol`. SoundCloud goes from `1.000000` to `0.099998` and back.
 
 ## Download
 
@@ -88,7 +100,7 @@ adb logcat -c
 adb logcat -d -s ClipSpeak
 ```
 
-Expected: `armed`, `screen: N paragraphs, M nodes in T ms` (twice: when armed and when the finger goes down), `lift X,Y -> 2 paragraphs, C chars`, one `onDone` per paragraph and `onDone ...:last` after the final one. While the finger is down, the picked paragraphs are covered by a yellow mark with an orange edge.
+Expected: `armed`, `screen: N paragraphs, M nodes in T ms` (twice: when armed and when the finger goes down), `lift X,Y -> 2 paragraphs, C chars`, `audio focus granted`, `chunk 1/2 done`, `chunk 2/2 done`, `reading over`. Sliding back to cancel logs `slid back to the bubble: cancelled`; locking logs `locked: bubble away`. While the finger is down, the picked paragraphs are covered by a yellow mark with an orange edge.
 
 The same over adb, with the screen on and unlocked (coordinates for a 1080x2400 screen with the bubble at its default place):
 
