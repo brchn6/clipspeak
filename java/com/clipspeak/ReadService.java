@@ -762,9 +762,23 @@ public class ReadService extends AccessibilityService {
 
     private void onFocusChange(int change) {
         Log.d(TAG, "audio focus change " + change);
-        // A call, a voice note or a new song takes over: stop. A notification beep (CAN_DUCK) does not.
-        if (change == AudioManager.AUDIOFOCUS_LOSS
-                || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) stopSpeaking();
+        if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            stopSpeaking();                       // a call or a voice note
+        } else if (change == AudioManager.AUDIOFOCUS_LOSS) {
+            // Music players ask again at every new song: read on, and turn the new song down too.
+            main.removeCallbacks(quietAgain);
+            main.postDelayed(quietAgain, 300);
+        }
+        // A notification beep (CAN_DUCK) changes nothing.
+    }
+
+    private final Runnable quietAgain = () -> {
+        if (session != null) askQuiet();
+    };
+
+    private void askQuiet() {
+        int got = getSystemService(AudioManager.class).requestAudioFocus(quiet);
+        Log.d(TAG, "audio focus " + (got == AudioManager.AUDIOFOCUS_REQUEST_GRANTED ? "granted" : "refused"));
     }
 
     /** One reading, from the first word to the last. */
@@ -783,6 +797,9 @@ public class ReadService extends AccessibilityService {
         Session(int id, List<ScreenText.Block> blocks) {
             this.id = id;
             this.blocks = blocks;
+            if (blocks == null) return;
+            // Let go of the rest of the screen: keep only the picked paragraphs' own nodes.
+            for (ScreenText.Block b : blocks) for (ScreenText.Node n : b.parts) n.parent = null;
         }
     }
 
@@ -812,13 +829,12 @@ public class ReadService extends AccessibilityService {
             fadeMark();
             return;
         }
-        if (mark != null) {                       // stopSpeaking() began fading it: keep it
+        if (mark != null && blocks != null) {     // stopSpeaking() began fading it: keep it
             mark.animate().cancel();
             mark.setAlpha(1f);
         }
         session = s;
-        int got = getSystemService(AudioManager.class).requestAudioFocus(quiet);
-        Log.d(TAG, "audio focus " + (got == AudioManager.AUDIOFOCUS_REQUEST_GRANTED ? "granted" : "refused"));
+        askQuiet();
         tts.setSpeechRate(savedRate(this));
         for (int i = 0; i < s.chunks.size(); i++) {
             int r = tts.speak(s.chunks.get(i), i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD,
@@ -841,6 +857,7 @@ public class ReadService extends AccessibilityService {
     /** Every reading ends here, however it ends: the music comes back up, the mark goes. */
     private void finishReading() {
         main.removeCallbacks(tick);
+        main.removeCallbacks(quietAgain);
         if (session != null) {
             session = null;
             getSystemService(AudioManager.class).abandonAudioFocusRequest(quiet);

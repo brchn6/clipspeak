@@ -15,7 +15,7 @@ Tap the floating paperclip bubble (it turns orange), then press any paragraph on
 | Lift your finger | The lit text is read aloud (bubble green), then it stops |
 | While it reads | The paragraph being spoken stays lit and follows scrolling; music is turned down and comes back up at the end |
 | Lock the phone | The bubble goes away until you unlock. A reading in progress goes on |
-| Just tap a paragraph | Same as press and lift: that one paragraph flashes and is read |
+| Just tap a paragraph | Same as press and lift: that one paragraph lights up and is read |
 | Tap the bubble while orange | Cancel |
 | Tap the bubble while green | Stop reading |
 | Long-press the bubble | Open the ClipSpeak app |
@@ -69,7 +69,7 @@ ClipSpeak's reader is an accessibility service: it is the only way Android lets 
 
 ## Over music
 
-For as long as it reads, ClipSpeak holds Android's audio focus with `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`: the music app is asked to play quietly, and to come back when the reading ends or is stopped. How far it goes down is up to the music app (SoundCloud drops to a tenth); some apps, mostly podcast players, pause instead. A call, a voice note or newly started music stops the reading; a notification beep does not. No permission is needed.
+For as long as it reads, ClipSpeak holds Android's audio focus with `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`: the music app is asked to play quietly, and to come back when the reading ends or is stopped. How far it goes down is up to the music app (SoundCloud drops to a tenth); some apps, mostly podcast players, pause instead. A call or a voice note stops the reading. A new song does not: it is turned down as well. Notification beeps change nothing. No permission is needed.
 
 The focus request is deliberately not marked as speech. On a Samsung A73 with Android 16, a request with `CONTENT_TYPE_SPEECH` was granted but the music app was never told (`dumpsys audio`: `notified: false`), so the music stayed loud.
 
